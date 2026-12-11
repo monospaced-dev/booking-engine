@@ -17,6 +17,9 @@ info:
     DELETE on a booking is a soft cancel: the row stays readable with status
     cancelled and no longer blocks time. A deactivated resource stays readable
     but refuses new busy time with 409 resource_inactive.
+    A booking group creates, confirms, reschedules and cancels bookings on several
+    resources together; its members are ordinary bookings carrying group_id, and
+    single-booking PATCH, DELETE and confirm on a member return 409 booking_in_group.
     All response timestamps use UTC seconds precision: YYYY-MM-DDTHH:mm:ss+00:00.
     Intervals are half-open [start, end). Datetime inputs require an explicit
     offset (Z or +/-HH:mm). Blackouts are stored as instant ranges with the same explicit-offset inputs.
@@ -279,7 +282,7 @@ paths:
         expiry may return 404 not_found instead of 410 hold_expired.
         Wrong parent or missing ID returns 404 not_found.
         Optional If-Match follows DELETE rules; stale or invalid tags return 412.
-        No hold extension is supported. Expiry uses the transaction's database clock.
+        Extend a hold with POST .../extend. Expiry uses the transaction's database clock.
         A cancelled booking returns 409 booking_cancelled. A live hold on a deactivated
         resource returns 409 resource_inactive; an already-confirmed retry still returns 200.
       parameters:
@@ -296,12 +299,13 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Booking'}
         '409':
-          description: Booking cancelled (booking_cancelled) or resource deactivated (resource_inactive)
+          description: Booking cancelled, group member (booking_in_group) or resource deactivated
           content:
             application/json:
               schema:
                 oneOf:
                   - {$ref: '#/components/schemas/BookingCancelledError'}
+                  - {$ref: '#/components/schemas/BookingInGroupError'}
                   - {$ref: '#/components/schemas/ResourceInactiveError'}
         '410':
           description: Hold expired, including after transactional cleanup deleted it
@@ -328,6 +332,76 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
+  /resources/{resource}/bookings/{booking}/extend:
+    parameters:
+      - {$ref: '#/components/parameters/ResourceId'}
+      - name: booking
+        in: path
+        required: true
+        schema: {type: integer, minimum: 1, maximum: 999999999999999999}
+    post:
+      operationId: extendBookingHold
+      summary: Extend a held booking
+      description: |
+        Moves a live hold's expires_at later by extend_seconds (60-900), measured on the
+        database clock, and increments lock_version. A hold may never last more than
+        30 minutes (1800 seconds) after it was created: a request past that returns 422
+        validation_failed on extend_seconds and changes nothing. A lapsed hold returns
+        410 hold_expired; it cannot be revived. Requires If-Match (428 missing, 412 stale).
+        Confirmed bookings return 409 booking_not_held, cancelled 409 booking_cancelled,
+        group members 409 booking_in_group, a deactivated resource 409 resource_inactive.
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: {type: string, pattern: '^"[1-9][0-9]{0,9}"$', example: '"1"'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [extend_seconds]
+              properties:
+                extend_seconds: {type: integer, minimum: 60, maximum: 900}
+      responses:
+        '200':
+          description: Extended, with the new expires_at and an incremented lock_version
+          headers:
+            ETag: {$ref: '#/components/headers/BookingETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Booking'}
+        '409':
+          description: Cancelled, not held, group member or deactivated resource; nothing changed
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/BookingCancelledError'}
+                  - {$ref: '#/components/schemas/BookingNotHeldError'}
+                  - {$ref: '#/components/schemas/BookingInGroupError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
+        '410':
+          description: The hold already lapsed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HoldExpiredError'}
+        '412':
+          description: If-Match does not match the current version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionFailedError'}
+        '428':
+          description: If-Match header required
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionRequiredError'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
         default: {$ref: '#/components/responses/Error'}
   /resources/{resource}/bookings/{booking}:
     parameters:
@@ -402,13 +476,14 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Overlap, cancelled booking or deactivated resource; previous range and version retained
+          description: Overlap, cancelled booking, group member or deactivated resource; previous range and version retained
           content:
             application/json:
               schema:
                 oneOf:
                   - {$ref: '#/components/schemas/BookingConflictError'}
                   - {$ref: '#/components/schemas/BookingCancelledError'}
+                  - {$ref: '#/components/schemas/BookingInGroupError'}
                   - {$ref: '#/components/schemas/ResourceInactiveError'}
         '412':
           description: If-Match does not match the current version
@@ -455,6 +530,11 @@ paths:
           schema: {type: string, pattern: '^"[1-9][0-9]{0,9}"$', example: '"1"'}
       responses:
         '204': {$ref: '#/components/responses/NoContent'}
+        '409':
+          description: The booking belongs to a group; cancel the group instead
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingInGroupError'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -468,6 +548,355 @@ paths:
                 properties:
                   message: {type: string}
                   code: {type: string, enum: [precondition_failed]}
+        default: {$ref: '#/components/responses/Error'}
+  /booking-groups/{group}/extend:
+    parameters:
+      - {$ref: '#/components/parameters/GroupId'}
+    post:
+      operationId: extendBookingGroupHold
+      summary: Extend a held group
+      description: |
+        Moves every member's shared expires_at later by extend_seconds (60-900), measured on the
+        database clock, and increments lock_version. A hold may never last more than
+        30 minutes (1800 seconds) after it was created: a request past that returns 422
+        validation_failed on extend_seconds and changes nothing. A lapsed hold returns
+        410 hold_expired; it cannot be revived. Requires If-Match (428 missing, 412 stale).
+        Confirmed groups return 409 booking_not_held, cancelled 409 booking_cancelled,
+        a deactivated resource 409 resource_inactive.
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: {type: string, pattern: '^"[1-9][0-9]{0,9}"$', example: '"1"'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [extend_seconds]
+              properties:
+                extend_seconds: {type: integer, minimum: 60, maximum: 900}
+      responses:
+        '200':
+          description: Extended, with the new expires_at and an incremented lock_version
+          headers:
+            ETag: {$ref: '#/components/headers/GroupETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingGroup'}
+        '409':
+          description: Cancelled, not held, group member or deactivated resource; nothing changed
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/BookingCancelledError'}
+                  - {$ref: '#/components/schemas/BookingNotHeldError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
+        '410':
+          description: The hold already lapsed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HoldExpiredError'}
+        '412':
+          description: If-Match does not match the current version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionFailedError'}
+        '428':
+          description: If-Match header required
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionRequiredError'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
+  /bookings/search:
+    post:
+      operationId: searchBookings
+      summary: List bookings for many resources in one window
+      description: |
+        For a front-desk day view. Accepts 1-100 integer resource IDs (duplicates collapse in
+        first-requested order) and a required from/to window with explicit offsets, at most
+        366 elapsed days. All or nothing: any unknown or foreign ID returns 422
+        validation_failed naming them in errors.resource_ids. Returns one key per distinct
+        resource in request order, including empty lists. Each list holds full booking
+        objects overlapping the half-open window, unclipped, ordered by start then id.
+        Expired holds are never included; cancelled bookings only with include_cancelled.
+        Counts as one request against the rate limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resource_ids, from, to]
+              properties:
+                resource_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: {type: integer}
+                from: {$ref: '#/components/schemas/DatetimeInput'}
+                to:
+                  allOf:
+                    - {$ref: '#/components/schemas/DatetimeInput'}
+                  description: Later than from, at most 366 elapsed days after from.
+                include_cancelled: {type: boolean}
+      responses:
+        '200':
+          description: Bookings per resource
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [bookings]
+                properties:
+                  bookings:
+                    type: object
+                    minProperties: 1
+                    maxProperties: 100
+                    additionalProperties:
+                      type: array
+                      items: {$ref: '#/components/schemas/Booking'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
+  /booking-groups:
+    post:
+      operationId: createBookingGroup
+      summary: Create bookings on several resources, all or nothing
+      description: |
+        Inserts every member in one transaction: either all are created or none are.
+        Members are 1-10 bookings in request order; their index is `member`. Two members
+        may not overlap on the same resource (422). Every resource must belong to the
+        key's tenant (422 naming each unknown members.N.resource_id).
+        Overlap with existing live bookings returns 409 booking_conflict listing every
+        conflicting member in `conflicts`. A deactivated resource returns 409 resource_inactive.
+        Optional hold_seconds (60-900) holds every member until one shared expiry;
+        confirm the group to keep it. Idempotency-Key is scoped to the tenant: a matching
+        retry (hold_seconds, and each member's resource, UTC-second times and metadata,
+        in order) returns 200 with the stored group; anything else 422 idempotency_mismatch.
+        A key whose group expired may be reused.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [members]
+              properties:
+                hold_seconds: {type: integer, minimum: 60, maximum: 900}
+                members:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: object
+                    required: [resource_id, starts_at, ends_at]
+                    properties:
+                      resource_id: {type: integer, minimum: 1}
+                      starts_at: {$ref: '#/components/schemas/DatetimeInput'}
+                      ends_at: {$ref: '#/components/schemas/DatetimeInput'}
+                      metadata:
+                        anyOf:
+                          - {$ref: '#/components/schemas/Metadata'}
+                          - type: array
+                            maxItems: 0
+                            items: {}
+      responses:
+        '201':
+          description: Group created
+          headers:
+            ETag: {$ref: '#/components/headers/GroupETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingGroup'}
+        '200':
+          description: Stored group on idempotency replay
+          headers:
+            ETag: {$ref: '#/components/headers/GroupETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingGroup'}
+        '409':
+          description: Some members overlap live bookings (booking_conflict), or a resource is deactivated
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/GroupConflictError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
+        '422': {$ref: '#/components/responses/ValidationOrIdempotencyMismatch'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /booking-groups/{group}:
+    parameters:
+      - {$ref: '#/components/parameters/GroupId'}
+    get:
+      operationId: getBookingGroup
+      summary: Get a booking group and its members
+      responses:
+        '200':
+          description: Group
+          headers:
+            ETag: {$ref: '#/components/headers/GroupETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingGroup'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: rescheduleBookingGroup
+      summary: Move every member atomically
+      description: |
+        Send a new time for every member, each exactly once by booking_id (422 otherwise).
+        Requires If-Match with the group's lock_version (428 missing, 412 stale).
+        Either every member moves or none does. A member may move into a sibling's old
+        time; only overlaps with other bookings fail, as 409 booking_conflict listing
+        the conflicting members. Members keep their status and hold expiry.
+        Cancelled groups return 409 booking_cancelled (checked before the version),
+        expired holds 410 hold_expired, a deactivated resource 409 resource_inactive.
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: {type: string, pattern: '^"[1-9][0-9]{0,9}"$', example: '"1"'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [members]
+              properties:
+                members:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: object
+                    required: [booking_id, starts_at, ends_at]
+                    properties:
+                      booking_id: {type: integer, minimum: 1}
+                      starts_at: {$ref: '#/components/schemas/DatetimeInput'}
+                      ends_at: {$ref: '#/components/schemas/DatetimeInput'}
+      responses:
+        '200':
+          description: Rescheduled group
+          headers:
+            ETag: {$ref: '#/components/headers/GroupETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingGroup'}
+        '409':
+          description: Overlap, cancelled group or deactivated resource; nothing moved
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/GroupConflictError'}
+                  - {$ref: '#/components/schemas/BookingCancelledError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
+        '410':
+          description: Held group expired
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HoldExpiredError'}
+        '412':
+          description: If-Match does not match the group's lock_version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionFailedError'}
+        '428':
+          description: If-Match header required
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionRequiredError'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: cancelBookingGroup
+      summary: Cancel every member
+      description: |
+        Soft-cancels every member at once; their slots free immediately and they stay
+        readable. Cancelling a cancelled or expired group returns 204 unchanged.
+        Optional If-Match compares the group's lock_version (412 when stale).
+        Allowed on deactivated resources.
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema: {type: string, pattern: '^"[1-9][0-9]{0,9}"$', example: '"1"'}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '412':
+          description: If-Match does not match; nothing cancelled
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionFailedError'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
+  /booking-groups/{group}/confirm:
+    parameters:
+      - {$ref: '#/components/parameters/GroupId'}
+    post:
+      operationId: confirmBookingGroup
+      summary: Confirm a held group
+      description: |
+        Confirms every member at once, clearing their expiry. Already confirmed returns
+        200 unchanged. Expired holds return 410 hold_expired, a cancelled group 409
+        booking_cancelled, a deactivated resource 409 resource_inactive.
+        Optional If-Match compares the group's lock_version (412 when stale).
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema: {type: string, pattern: '^"[1-9][0-9]{0,9}"$', example: '"1"'}
+      responses:
+        '200':
+          description: Confirmed group
+          headers:
+            ETag: {$ref: '#/components/headers/GroupETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingGroup'}
+        '409':
+          description: Cancelled group or deactivated resource
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/BookingCancelledError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
+        '410':
+          description: Held group expired
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HoldExpiredError'}
+        '412':
+          description: If-Match does not match the group's lock_version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionFailedError'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
         default: {$ref: '#/components/responses/Error'}
   /busy:
     post:
@@ -649,6 +1078,10 @@ paths:
         default: {$ref: '#/components/responses/Error'}
 components:
   headers:
+    GroupETag:
+      required: true
+      description: Strong quoted group lock_version, matching the group body.
+      schema: {type: string, pattern: '^"[1-9][0-9]*"$', example: '"1"'}
     BookingETag:
       required: true
       description: Strong quoted lock_version, matching the booking body.
@@ -664,6 +1097,11 @@ components:
       in: header
       required: false
       schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+    GroupId:
+      name: group
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1, maximum: 999999999999999999}
     ResourceId:
       name: resource
       in: path
@@ -827,6 +1265,59 @@ components:
       properties:
         message: {type: string}
         code: {type: string, enum: [booking_cancelled]}
+    BookingNotHeldError:
+      type: object
+      additionalProperties: false
+      required: [message, code]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [booking_not_held]}
+    BookingInGroupError:
+      type: object
+      additionalProperties: false
+      required: [message, code]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [booking_in_group]}
+    GroupConflictError:
+      type: object
+      additionalProperties: false
+      required: [message, code, error, conflicts]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [booking_conflict]}
+        error: {type: string}
+        conflicts:
+          type: array
+          description: Every member whose requested time overlaps a live booking.
+          items:
+            type: object
+            additionalProperties: false
+            required: [member, resource_id]
+            properties:
+              member: {type: integer, minimum: 0, description: Index of the member in the request}
+              resource_id: {type: integer}
+    HoldExpiredError:
+      type: object
+      additionalProperties: false
+      required: [message, code]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [hold_expired]}
+    PreconditionFailedError:
+      type: object
+      additionalProperties: false
+      required: [message, code]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [precondition_failed]}
+    PreconditionRequiredError:
+      type: object
+      additionalProperties: false
+      required: [message, code]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [precondition_required]}
     ResourceInactiveError:
       type: object
       additionalProperties: false
@@ -853,7 +1344,7 @@ components:
     Booking:
       type: object
       additionalProperties: false
-      required: [id, resource_id, external_type, external_id, metadata, idempotency_key, starts_at, ends_at, created_at, updated_at, lock_version, status, expires_at, cancelled_at]
+      required: [id, resource_id, external_type, external_id, metadata, idempotency_key, starts_at, ends_at, created_at, updated_at, lock_version, status, expires_at, cancelled_at, group_id]
       properties:
         id: {type: integer}
         resource_id: {type: integer}
@@ -876,10 +1367,43 @@ components:
           pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$'
         lock_version: {type: integer, minimum: 1}
         idempotency_key: {type: string, nullable: true}
+        group_id:
+          type: integer
+          nullable: true
+          description: The booking group this booking belongs to, or null.
         starts_at: {$ref: '#/components/schemas/UtcTimestamp'}
         ends_at: {$ref: '#/components/schemas/UtcTimestamp'}
         created_at: {$ref: '#/components/schemas/UtcTimestamp'}
         updated_at: {$ref: '#/components/schemas/UtcTimestamp'}
+    BookingGroup:
+      type: object
+      additionalProperties: false
+      required: [id, status, hold_seconds, expires_at, cancelled_at, idempotency_key, lock_version, created_at, updated_at, members]
+      properties:
+        id: {type: integer}
+        status:
+          type: string
+          enum: [held, confirmed, cancelled, expired]
+          description: Shared by every member; expired once a held group's time runs out.
+        hold_seconds: {type: integer, nullable: true}
+        expires_at:
+          type: string
+          nullable: true
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$'
+        cancelled_at:
+          type: string
+          nullable: true
+          format: date-time
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$'
+        idempotency_key: {type: string, nullable: true}
+        lock_version: {type: integer, minimum: 1}
+        created_at: {$ref: '#/components/schemas/UtcTimestamp'}
+        updated_at: {$ref: '#/components/schemas/UtcTimestamp'}
+        members:
+          type: array
+          description: Member bookings in request order; empty once an expired hold is cleaned up.
+          items: {$ref: '#/components/schemas/Booking'}
     Blackout:
       type: object
       additionalProperties: false

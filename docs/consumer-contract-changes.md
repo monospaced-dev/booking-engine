@@ -465,3 +465,61 @@ Concurrency: booking creation, reschedule, confirm and blackout creation take
 `SELECT … FOR SHARE` on the resource row inside their transaction, and
 deactivation is an `UPDATE` of that row. One of them therefore waits for the
 other. The foreign key's own lock (`FOR KEY SHARE`) would not have blocked it.
+
+
+## Booking groups
+
+Implemented on `feat/booking-groups`. Contract source: [openapi.yaml](openapi.yaml).
+Additive apart from one new field on every booking.
+
+| Surface | Contract |
+| --- | --- |
+| POST `/booking-groups` | `members`: 1-10 of `{resource_id, starts_at, ends_at, metadata?}`, optional `hold_seconds` (60-900), optional `Idempotency-Key` (tenant-scoped). All members are created in one transaction or none are. 201 with the group and `ETag`. Overlap with live bookings: 409 `booking_conflict` with `conflicts: [{member, resource_id}]` naming every clashing member (`member` = index in the request). Unknown or foreign resource: 422 on `members.N.resource_id`. Two members overlapping on one resource: 422 on the later member's `starts_at` (back-to-back is fine). Deactivated resource: 409 `resource_inactive`. |
+| Idempotent replay | Same key with the same `hold_seconds` and the same members in the same order (resource, UTC-second times, metadata) returns 200 with the stored group, including a cancelled one. Anything else: 422 `idempotency_mismatch`. A key whose group expired may be reused. |
+| GET `/booking-groups/{group}` | `{id, status, hold_seconds, expires_at, cancelled_at, idempotency_key, lock_version, created_at, updated_at, members[]}`. `status` is `held`, `confirmed`, `cancelled` or `expired`; members are full booking objects in request order. |
+| PATCH `/booking-groups/{group}` | `If-Match` with the group version is required (428 / 412). `members` must list every member exactly once as `{booking_id, starts_at, ends_at}` (422 otherwise). Every member moves or none does; a member may move into a sibling's old time. Overlaps with other bookings: 409 `booking_conflict` with `conflicts`. Cancelled: 409 `booking_cancelled`. Expired: 410 `hold_expired`. Members keep their status and hold expiry. |
+| POST `/booking-groups/{group}/confirm` | Confirms every member. Already confirmed: 200 unchanged. Expired: 410. Cancelled: 409 `booking_cancelled`. Deactivated resource: 409 `resource_inactive`. Optional `If-Match`. |
+| DELETE `/booking-groups/{group}` | Soft-cancels every member, 204. Repeat or expired: 204 unchanged. Optional `If-Match` (412 when stale). |
+| Booking objects everywhere | New nullable `group_id`. |
+| Single-booking PATCH, DELETE, confirm on a group member | 409 `booking_in_group`; change it through its group. GET still works. |
+| Hold expiry | Cleanup on any resource removes every member of an expired held group, so a group never expires by halves. |
+
+**Consumer action:** use groups whenever one appointment needs more than one
+resource. Read `group_id` on bookings, and send member changes to the group.
+
+**Migration:** creates `booking_groups` and adds `bookings.group_id` and
+`group_position`. Both are nullable, so the previous application keeps working.
+No unique or exclusion index is added to `bookings`, so the order in which
+Postgres checks overlap and idempotency is unchanged.
+
+**How a group reschedule stays atomic:** Postgres checks the overlap constraint
+row by row, so moving members one at a time would clash a member's new time with
+a sibling's old time. Inside the transaction the members are first parked as
+cancelled, which the constraint ignores, then written back one by one with their
+new times. Only overlaps with other bookings can fail, and any failure rolls back
+the whole move. Writers lock resources in id order so two groups that share
+resources wait for each other instead of deadlocking.
+
+
+## Booking search
+
+Implemented on `feat/booking-search`. Additive. Contract source: [openapi.yaml](openapi.yaml).
+
+| Surface | Contract |
+| --- | --- |
+| POST `/bookings/search` | `{resource_ids, from, to, include_cancelled?}`. 1-100 integer IDs, deduplicated in request order; required window with explicit offsets, at most 366 days. Returns `{"bookings": {"<id>": [Booking, ...]}}` with one key per distinct resource in request order, empty lists included. Each list matches GET `/resources/{resource}/bookings` for the same window: overlapping, unclipped, ordered by start then id, expired holds never listed, cancelled ones only with `include_cancelled: true`. Any unknown or foreign ID: 422 `validation_failed` naming them in `errors.resource_ids`, with no partial result. One query; counts as one request against the rate limit. |
+
+
+## Hold extension
+
+Implemented on `feat/hold-extend`. Additive. Contract source: [openapi.yaml](openapi.yaml).
+
+| Surface | Contract |
+| --- | --- |
+| POST `/resources/{resource}/bookings/{booking}/extend` | Body `{"extend_seconds": 60-900}`, `If-Match` required (428 missing, 412 stale). Moves `expires_at` later on the database clock and increments `lock_version`; 200 with the booking and its new `ETag`. |
+| POST `/booking-groups/{group}/extend` | The same for every member of a held group at once; 200 with the group and its new `ETag`. |
+| Lifetime cap | A hold may never last more than 30 minutes (1800 seconds) after it was created. An extension past that returns 422 `validation_failed` on `extend_seconds` and changes nothing. It is never shortened to fit. |
+| Errors | Lapsed hold: 410 `hold_expired`, including after cleanup removed it. A hold cannot be revived. Confirmed: 409 `booking_not_held`. Cancelled: 409 `booking_cancelled`. Group member through the single endpoint: 409 `booking_in_group`. Deactivated resource: 409 `resource_inactive`. |
+| Idempotent replay of the original POST | Unchanged: compares the original `hold_seconds` and never renews or reflects an extension's expiry change. |
+
+No migration.

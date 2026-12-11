@@ -118,6 +118,9 @@ it('keeps hold replay conflicts confirmation and cleanup isolated between tenant
 });
 
 it('backfills legacy keys and resources into default and preserves their API behavior', function () {
+    // booking_groups references tenants, so step it down around the tenants migration.
+    $groups = require database_path('migrations/2026_12_13_180000_create_booking_groups.php');
+    $groups->down();
     $migration = require database_path('migrations/2026_10_13_180000_add_tenants.php');
     $migration->down();
     $raw = 'legacy-key';
@@ -126,6 +129,7 @@ it('backfills legacy keys and resources into default and preserves their API beh
     $id = DB::table('resources')->insertGetId(['external_type' => 'stylist', 'external_id' => 1]);
     DB::insert("INSERT INTO bookings (resource_id, external_type, external_id, during) VALUES (?, 'stylist', 1, '[2026-11-01T09:00:00Z,2026-11-01T10:00:00Z)')", [$id]);
     $migration->up();
+    $groups->up();
     $default = Tenant::where('name', 'default')->sole();
     $this->assertDatabaseHas('resources', ['id' => $id, 'tenant_id' => $default->id]);
     foreach ([$key, $inactive] as $keyId) {
