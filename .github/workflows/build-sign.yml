@@ -99,9 +99,13 @@ jobs:
           platforms: linux/arm64
           pull: true
           load: true
-          # Scheduled runs ignore the layer cache, otherwise the cached
-          # `apk upgrade` / apt layers would never pick up new fixes.
-          no-cache: ${{ github.event_name == 'schedule' }}
+          # Every build that publishes (push to main, schedule, manual run)
+          # ignores the layer cache, otherwise the cached `apk upgrade` / apt
+          # layers keep shipping old OS packages: on 2026-12-11 a push build
+          # reused a cached layer with nginx 1.30.6 and glibc deb13u5 while
+          # fixed packages were already published, and Trivy failed it. PR
+          # builds keep the cache for speed; they are never pushed.
+          no-cache: ${{ github.event_name != 'pull_request' }}
           tags: scan:${{ matrix.component }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.component) || '' }}
