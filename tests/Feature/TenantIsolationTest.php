@@ -166,9 +166,9 @@ it('creates tenants and requires an existing tenant for generated keys while ret
     $this->artisan('apikey:generate', ['--name' => 'B-key', '--tenant' => 'B'])->assertSuccessful();
     $key = ApiKey::where('name', 'B-key')->sole();
     expect($key->tenant_id)->toBe(Tenant::where('name', 'B')->value('id'));
-    $this->artisan('apikey:deactivate', ['--name' => 'B-key'])->assertSuccessful();
+    $this->artisan('apikey:deactivate', ['--name' => 'B-key', '--tenant' => 'B'])->assertSuccessful();
     expect($key->fresh()->is_active)->toBeFalse();
-    $this->artisan('apikey:reactivate', ['--name' => 'B-key'])->assertSuccessful();
+    $this->artisan('apikey:reactivate', ['--name' => 'B-key', '--tenant' => 'B'])->assertSuccessful();
     expect($key->fresh()->is_active)->toBeTrue();
 });
 

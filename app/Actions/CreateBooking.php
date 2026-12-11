@@ -17,7 +17,7 @@ class CreateBooking
     public function handle(
         int $resourceId,
         string $externalType,
-        int $externalId,
+        string $externalId,
         Carbon $startsAt,
         Carbon $endsAt,
         array $metadata = [],

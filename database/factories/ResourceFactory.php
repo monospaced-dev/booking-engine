@@ -12,7 +12,7 @@ class ResourceFactory extends Factory
         return [
             'tenant_id' => Tenant::where('name', 'default')->value('id'),
             'external_type' => 'inspector',
-            'external_id' => fake()->unique()->numberBetween(1, 100000),
+            'external_id' => (string) fake()->unique()->numberBetween(1, 100000),
         ];
     }
 }

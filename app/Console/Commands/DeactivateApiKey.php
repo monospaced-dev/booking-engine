@@ -2,31 +2,27 @@
 
 namespace App\Console\Commands;
 
-use App\Models\ApiKey;
+use App\Console\Commands\Concerns\ResolvesApiKey;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
 
-#[Signature('apikey:deactivate {--name= : The name of the app this key belongs to}')]
-#[Description('Deactivates an API key')]
+#[Signature('apikey:deactivate {--name= : The name of the key} {--tenant= : The tenant the key belongs to}')]
+#[Description('Deactivate an API key')]
 class DeactivateApiKey extends Command
 {
-    /*
-     * Execute the console command
-     *
-     * @throws RandomException
-     */
-    public function handle()
+    use ResolvesApiKey;
+
+    public function handle(): int
     {
-        if (!$this->option('name')) {
-            $this->error('Please specify a name for the Api Key needing to be deactivated');
+        $apiKey = $this->resolveApiKey();
+        if ($apiKey === null) {
             return self::FAILURE;
         }
 
-        $apiKey = ApiKey::where('name', $this->option('name'))->firstOrFail();
         $apiKey->update(['is_active' => false]);
-        $apiKey->save();
+        $this->info("API key {$apiKey->name} has been deactivated.");
 
-        $this->info('Api key for ' . $this->option('name') . ' has been deactivated');
+        return self::SUCCESS;
     }
 }
