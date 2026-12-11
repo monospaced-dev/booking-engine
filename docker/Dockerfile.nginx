@@ -5,7 +5,11 @@
 # nginx-unprivileged runs as UID 101, listens on 8080, and keeps its pid
 # and temp files in /tmp, so it passes the restricted Pod Security profile.
 # The stock nginx image starts as root and fails runAsNonRoot.
-FROM nginxinc/nginx-unprivileged:1.30-alpine
+# Mainline (1.31) rather than stable (1.30): on 2026-12-11 the 1.30-alpine image
+# still shipped nginx 1.30.6 (6 CRITICAL/HIGH CVEs, fixed in 1.30.7) and `apk upgrade`
+# can't move it because the image pins the nginx.org package version. Mainline
+# 1.31.x carries the fixes. Switch back to the next stable line once it has them.
+FROM nginxinc/nginx-unprivileged:1.31-alpine
 
 # Pull in Alpine security fixes the base image hasn't been rebuilt with yet
 # (e.g. libexpat CVE-2026-93990, fixed in 2.8.5-r0 while the base shipped
