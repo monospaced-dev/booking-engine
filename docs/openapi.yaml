@@ -614,6 +614,93 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         default: {$ref: '#/components/responses/Error'}
+  /blackouts/bulk:
+    post:
+      operationId: createBlackoutsInBulk
+      summary: Create many blackouts across resources, all or nothing
+      description: |
+        For expanded recurring time off ("closed every Monday", a vacation). The caller
+        expands the rule into concrete ranges; the engine stores no rules. 1-500 items,
+        each validated like POST /resources/{resource}/blackouts, possibly on different
+        resources. Everything is written in one transaction or nothing is.
+        Unknown or foreign resources: 422 naming items.N.resource_id. A deactivated
+        resource: 409 resource_inactive. Two items with the same key on one resource: 422.
+        An item whose idempotency_key already exists on its resource with the same
+        UTC-second starts_at, ends_at and note is returned as stored instead of created,
+        so a scheduled job can resend its whole horizon safely; `created` and `replayed`
+        count each kind. A key reused with a different payload: 422 idempotency_mismatch
+        listing those item indices in `items`, and nothing is written.
+        Blackouts appear in request order. Counts as one request against the rate limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: object
+                    required: [resource_id, starts_at, ends_at]
+                    properties:
+                      resource_id: {type: integer, minimum: 1}
+                      starts_at: {$ref: '#/components/schemas/DatetimeInput'}
+                      ends_at: {$ref: '#/components/schemas/DatetimeInput'}
+                      note: {type: string, nullable: true, maxLength: 255}
+                      idempotency_key: {type: string, nullable: true, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+      responses:
+        '200':
+          description: Every item, created or replayed, in request order
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [created, replayed, blackouts]
+                properties:
+                  created: {type: integer, minimum: 0}
+                  replayed: {type: integer, minimum: 0}
+                  blackouts:
+                    type: array
+                    items: {$ref: '#/components/schemas/Blackout'}
+        '409':
+          description: A resource is deactivated; nothing written
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResourceInactiveError'}
+        '422':
+          description: Invalid items (validation_failed), or keys reused with a different payload (idempotency_mismatch)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [message, code, errors]
+                    properties:
+                      message: {type: string}
+                      code: {type: string, enum: [validation_failed]}
+                      errors:
+                        type: object
+                        additionalProperties:
+                          type: array
+                          items: {type: string}
+                  - type: object
+                    additionalProperties: false
+                    required: [message, code, items]
+                    properties:
+                      message: {type: string}
+                      code: {type: string, enum: [idempotency_mismatch]}
+                      items:
+                        type: array
+                        description: Indices of the items whose key was used with a different payload.
+                        items: {type: integer, minimum: 0}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
   /bookings/search:
     post:
       operationId: searchBookings

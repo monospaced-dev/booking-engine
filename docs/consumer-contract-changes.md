@@ -523,3 +523,19 @@ Implemented on `feat/hold-extend`. Additive. Contract source: [openapi.yaml](ope
 | Idempotent replay of the original POST | Unchanged: compares the original `hold_seconds` and never renews or reflects an extension's expiry change. |
 
 No migration.
+
+
+## Bulk blackouts
+
+Implemented on `feat/bulk-blackouts`. Additive. Contract source: [openapi.yaml](openapi.yaml).
+
+| Surface | Contract |
+| --- | --- |
+| POST `/blackouts/bulk` | `{"items": [{resource_id, starts_at, ends_at, note?, idempotency_key?}, ...]}`, 1-500 items, each validated like a single blackout, on any of your resources. One transaction: every item is written or none is. 200 with `created`, `replayed` and `blackouts` (every item, in request order). |
+| Idempotency | Per item, scoped to its resource and shared with `Idempotency-Key` on single blackout creation. An existing key with the same UTC-second times and note is returned as stored and counted in `replayed`. A key with a different payload: 422 `idempotency_mismatch` with `items` listing those indices; nothing is written. The same key twice on one resource in one request: 422 on `items.N.idempotency_key`. |
+| Errors | Unknown or foreign resource: 422 on `items.N.resource_id`. Deactivated resource: 409 `resource_inactive`. Nothing is written in either case. |
+
+**Consumer action:** expand recurring time off ("closed every Monday", lunch
+breaks, a vacation) into concrete ranges over a rolling horizon, and send them
+with stable keys such as `closed-<resource>-<date>`. Re-running the job only
+creates what is new. The engine stores no recurrence rules. No migration.

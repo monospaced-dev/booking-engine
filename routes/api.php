@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\BlackoutBulkController;
 use App\Http\Controllers\BlackoutController;
 use App\Http\Controllers\BookingController;
 use App\Http\Controllers\BookingGroupController;
@@ -46,6 +47,7 @@ Route::middleware(['auth.apikey', 'throttle:api'])->group(function () {
     Route::post('/booking-groups/{group}/confirm', [BookingGroupController::class, 'confirm']);
     Route::post('/booking-groups/{group}/extend', [BookingGroupController::class, 'extend']);
 
+    Route::post('/blackouts/bulk', BlackoutBulkController::class);
     Route::post('/bookings/search', BookingSearchController::class);
     Route::post('/busy', [BusyRangesController::class, 'batch']);
     Route::post('/resources', [ResourceController::class, 'store']);
