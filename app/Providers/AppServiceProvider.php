@@ -3,6 +3,7 @@
 namespace App\Providers;
 
 use App\Metrics\RecordRequest;
+use App\Models\BookingGroup;
 use App\Models\Resource;
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -46,6 +47,12 @@ class AppServiceProvider extends ServiceProvider
             abort_unless(is_int($tenantId), 404);
 
             return Resource::forTenant($tenantId)->findOrFail($value);
+        });
+        Route::bind('group', function (string $value) {
+            $tenantId = request()->attributes->get('tenant_id');
+            abort_unless(is_int($tenantId), 404);
+
+            return BookingGroup::where('tenant_id', $tenantId)->findOrFail($value);
         });
         Event::listen(RequestHandled::class, RecordRequest::class);
         $this->callAfterResolving(RateLimiter::class, function (RateLimiter $limiter): void {

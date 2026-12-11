@@ -153,6 +153,9 @@ class BookingController extends Controller
     public function update(Request $request, Resource $resource, Booking $booking, RescheduleBooking $rescheduleBooking): JsonResponse
     {
         abort_if($booking->resource_id !== $resource->id, 404);
+        if ($booking->group_id !== null) {
+            return $this->bookingInGroup();
+        }
         if (! $request->headers->has('If-Match')) {
             return response()->json(['message' => 'If-Match is required.', 'code' => 'precondition_required'], 428);
         }
@@ -191,6 +194,9 @@ class BookingController extends Controller
 
     public function confirm(Request $request, Resource $resource, string $booking): JsonResponse
     {
+        if ($resource->bookings()->whereKey($booking)->whereNotNull('group_id')->exists()) {
+            return $this->bookingInGroup();
+        }
         $version = null;
         if ($request->headers->has('If-Match')) {
             $version = $this->ifMatchVersion($request);
@@ -245,6 +251,15 @@ class BookingController extends Controller
         });
     }
 
+    /** Group members change only through their group, so it can't drift apart. */
+    private function bookingInGroup(): JsonResponse
+    {
+        return response()->json([
+            'message' => 'This booking belongs to a booking group; change it through the group.',
+            'code' => 'booking_in_group',
+        ], 409);
+    }
+
     private function bookingCancelled(): JsonResponse
     {
         return response()->json(['message' => 'Booking has been cancelled.', 'code' => 'booking_cancelled'], 409);
@@ -269,6 +284,9 @@ class BookingController extends Controller
     {
         if ($booking->resource_id !== $resource->id) {
             abort(404);
+        }
+        if ($booking->group_id !== null) {
+            return $this->bookingInGroup();
         }
 
         $version = null;

@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\BlackoutController;
 use App\Http\Controllers\BookingController;
+use App\Http\Controllers\BookingGroupController;
 use App\Http\Controllers\BusyRangesController;
 use App\Http\Controllers\ResourceController;
 use Illuminate\Support\Facades\Route;
@@ -25,6 +26,7 @@ Route::get('/ping', fn () => response()->noContent());
 Route::pattern('resource', '[1-9][0-9]{0,17}');
 Route::pattern('blackout', '[1-9][0-9]{0,17}');
 Route::pattern('booking', '[1-9][0-9]{0,17}');
+Route::pattern('group', '[1-9][0-9]{0,17}');
 
 Route::middleware(['auth.apikey', 'throttle:api'])->group(function () {
     Route::post('/resources/{resource}/bookings', [BookingController::class, 'store']);
@@ -34,6 +36,12 @@ Route::middleware(['auth.apikey', 'throttle:api'])->group(function () {
     Route::delete('/resources/{resource}/bookings/{booking}', [BookingController::class, 'destroy']);
 
     Route::post('/resources/{resource}/bookings/{booking}/confirm', [BookingController::class, 'confirm']);
+
+    Route::post('/booking-groups', [BookingGroupController::class, 'store']);
+    Route::get('/booking-groups/{group}', [BookingGroupController::class, 'show']);
+    Route::patch('/booking-groups/{group}', [BookingGroupController::class, 'update']);
+    Route::delete('/booking-groups/{group}', [BookingGroupController::class, 'destroy']);
+    Route::post('/booking-groups/{group}/confirm', [BookingGroupController::class, 'confirm']);
 
     Route::post('/busy', [BusyRangesController::class, 'batch']);
     Route::post('/resources', [ResourceController::class, 'store']);

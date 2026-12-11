@@ -13,9 +13,9 @@ class Booking extends Model
 
     protected $fillable = ['resource_id', 'external_type', 'external_id', 'metadata', 'id', 'starts_at', 'ends_at', 'idempotency_key'];
 
-    protected $casts = ['external_id' => 'string', 'lock_version' => 'integer', 'expires_at' => 'datetime', 'cancelled_at' => 'datetime', 'hold_seconds' => 'integer', 'metadata' => 'array', 'starts_at' => 'datetime', 'ends_at' => 'datetime'];
+    protected $casts = ['external_id' => 'string', 'lock_version' => 'integer', 'expires_at' => 'datetime', 'cancelled_at' => 'datetime', 'group_id' => 'integer', 'group_position' => 'integer', 'resource_id' => 'integer', 'hold_seconds' => 'integer', 'metadata' => 'array', 'starts_at' => 'datetime', 'ends_at' => 'datetime'];
 
-    protected $hidden = ['during', 'hold_seconds'];
+    protected $hidden = ['during', 'hold_seconds', 'group_position'];
 
     public function attributesToArray(): array
     {
@@ -39,6 +39,21 @@ class Booking extends Model
     public function scopeReplayable($query)
     {
         return $query->whereRaw("NOT (status = 'held' AND expires_at <= now())");
+    }
+
+    /** Set the public starts_at/ends_at attributes from the stored range. */
+    public function withRange(): static
+    {
+        $parsed = $this->parseDuring($this->during);
+        $this->starts_at = $parsed['starts_at'];
+        $this->ends_at = $parsed['ends_at'];
+
+        return $this;
+    }
+
+    public function group(): BelongsTo
+    {
+        return $this->belongsTo(BookingGroup::class, 'group_id');
     }
 
     public function resource(): BelongsTo

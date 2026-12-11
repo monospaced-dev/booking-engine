@@ -55,6 +55,11 @@ All routes are under `/api`. Everything except `health` and `ping` requires an
 | `GET` | `/resources/{resource}/bookings?from=&to=` | List bookings in a required window of at most 366 days; `include_cancelled=true` adds cancelled ones |
 | `POST` | `/resources/{resource}/bookings` | Create a booking (`starts_at`, `ends_at`, optional `metadata`); `409` on overlap |
 | `DELETE` | `/resources/{resource}/bookings/{booking}` | Cancel a booking (soft: stays readable, stops blocking time) |
+| `POST` | `/booking-groups` | Book several resources at once (stylist + chair, back-to-back services); all or nothing, optional hold |
+| `GET` | `/booking-groups/{group}` | Get a group and its member bookings |
+| `PATCH` | `/booking-groups/{group}` | Move every member atomically (`If-Match` required) |
+| `POST` | `/booking-groups/{group}/confirm` | Confirm a held group |
+| `DELETE` | `/booking-groups/{group}` | Cancel every member |
 | `GET` | `/resources/{resource}/blackouts?from=&to=` | List blackouts in a required window of at most 366 days |
 | `POST` | `/resources/{resource}/blackouts` | Add a blackout (`starts_at`, `ends_at` with explicit offsets, optional `note` up to 255 characters, optional `Idempotency-Key`); at most 366 days |
 | `DELETE` | `/resources/{resource}/blackouts/{blackout}` | Remove a blackout |
