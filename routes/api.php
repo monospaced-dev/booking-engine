@@ -3,6 +3,7 @@
 use App\Http\Controllers\BlackoutController;
 use App\Http\Controllers\BookingController;
 use App\Http\Controllers\BookingGroupController;
+use App\Http\Controllers\BookingSearchController;
 use App\Http\Controllers\BusyRangesController;
 use App\Http\Controllers\ResourceController;
 use Illuminate\Support\Facades\Route;
@@ -43,6 +44,7 @@ Route::middleware(['auth.apikey', 'throttle:api'])->group(function () {
     Route::delete('/booking-groups/{group}', [BookingGroupController::class, 'destroy']);
     Route::post('/booking-groups/{group}/confirm', [BookingGroupController::class, 'confirm']);
 
+    Route::post('/bookings/search', BookingSearchController::class);
     Route::post('/busy', [BusyRangesController::class, 'batch']);
     Route::post('/resources', [ResourceController::class, 'store']);
     Route::get('/resources/{resource}', [ResourceController::class, 'show']);

@@ -108,7 +108,7 @@ it('validates 401 on every protected operation', function (string $method, strin
     ['get', '/resources/{resource}/blackouts'], ['post', '/resources/{resource}/blackouts'],
     ['delete', '/resources/{resource}/blackouts/{blackout}'],
     ['post', '/booking-groups'], ['get', '/booking-groups/{group}'], ['patch', '/booking-groups/{group}'],
-    ['delete', '/booking-groups/{group}'], ['post', '/booking-groups/{group}/confirm'],
+    ['delete', '/booking-groups/{group}'], ['post', '/booking-groups/{group}/confirm'], ['post', '/bookings/search'],
 ]);
 
 it('validates missing-resource 404 on every resource-bound operation', function (string $method, string $operation) {
@@ -134,7 +134,7 @@ it('validates 422 on every operation accepting validated inputs', function (stri
     }
     $this->json($method, $uri)->assertUnprocessable()->assertOpenApi($operation, $method);
 })->with([
-    ['post', '/busy'], ['post', '/resources'], ['post', '/booking-groups'], ['patch', '/resources/{resource}'], ['get', '/resources/{resource}/bookings'],
+    ['post', '/busy'], ['post', '/bookings/search'], ['post', '/resources'], ['post', '/booking-groups'], ['patch', '/resources/{resource}'], ['get', '/resources/{resource}/bookings'],
     ['post', '/resources/{resource}/bookings'], ['get', '/resources/{resource}/busy'],
     ['post', '/resources/{resource}/blackouts'], ['get', '/resources/{resource}/blackouts'],
 ]);

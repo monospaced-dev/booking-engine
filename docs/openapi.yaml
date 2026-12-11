@@ -479,6 +479,59 @@ paths:
                   message: {type: string}
                   code: {type: string, enum: [precondition_failed]}
         default: {$ref: '#/components/responses/Error'}
+  /bookings/search:
+    post:
+      operationId: searchBookings
+      summary: List bookings for many resources in one window
+      description: |
+        For a front-desk day view. Accepts 1-100 integer resource IDs (duplicates collapse in
+        first-requested order) and a required from/to window with explicit offsets, at most
+        366 elapsed days. All or nothing: any unknown or foreign ID returns 422
+        validation_failed naming them in errors.resource_ids. Returns one key per distinct
+        resource in request order, including empty lists. Each list holds full booking
+        objects overlapping the half-open window, unclipped, ordered by start then id.
+        Expired holds are never included; cancelled bookings only with include_cancelled.
+        Counts as one request against the rate limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resource_ids, from, to]
+              properties:
+                resource_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: {type: integer}
+                from: {$ref: '#/components/schemas/DatetimeInput'}
+                to:
+                  allOf:
+                    - {$ref: '#/components/schemas/DatetimeInput'}
+                  description: Later than from, at most 366 elapsed days after from.
+                include_cancelled: {type: boolean}
+      responses:
+        '200':
+          description: Bookings per resource
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [bookings]
+                properties:
+                  bookings:
+                    type: object
+                    minProperties: 1
+                    maxProperties: 100
+                    additionalProperties:
+                      type: array
+                      items: {$ref: '#/components/schemas/Booking'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
   /booking-groups:
     post:
       operationId: createBookingGroup

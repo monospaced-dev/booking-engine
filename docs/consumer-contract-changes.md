@@ -499,3 +499,12 @@ cancelled, which the constraint ignores, then written back one by one with their
 new times. Only overlaps with other bookings can fail, and any failure rolls back
 the whole move. Writers lock resources in id order so two groups that share
 resources wait for each other instead of deadlocking.
+
+
+## Booking search
+
+Implemented on `feat/booking-search`. Additive. Contract source: [openapi.yaml](openapi.yaml).
+
+| Surface | Contract |
+| --- | --- |
+| POST `/bookings/search` | `{resource_ids, from, to, include_cancelled?}`. 1-100 integer IDs, deduplicated in request order; required window with explicit offsets, at most 366 days. Returns `{"bookings": {"<id>": [Booking, ...]}}` with one key per distinct resource in request order, empty lists included. Each list matches GET `/resources/{resource}/bookings` for the same window: overlapping, unclipped, ordered by start then id, expired holds never listed, cancelled ones only with `include_cancelled: true`. Any unknown or foreign ID: 422 `validation_failed` naming them in `errors.resource_ids`, with no partial result. One query; counts as one request against the rate limit. |
