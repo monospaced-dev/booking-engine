@@ -65,6 +65,7 @@ All routes are under `/api`. Everything except `health` and `ping` requires an
 | `DELETE` | `/booking-groups/{group}` | Cancel every member |
 | `GET` | `/resources/{resource}/blackouts?from=&to=` | List blackouts in a required window of at most 366 days |
 | `POST` | `/resources/{resource}/blackouts` | Add a blackout (`starts_at`, `ends_at` with explicit offsets, optional `note` up to 255 characters, optional `Idempotency-Key`); at most 366 days |
+| `POST` | `/blackouts/bulk` | Up to 500 blackouts across resources in one call, all or nothing; re-sending existing keys is safe |
 | `DELETE` | `/resources/{resource}/blackouts/{blackout}` | Remove a blackout |
 
 Example:
