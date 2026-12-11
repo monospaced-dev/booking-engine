@@ -66,7 +66,7 @@ it('preserves successful API responses and warns when recording metrics throws',
     }
     $registry->shouldReceive($method)->once()->andThrow($failure);
 
-    $this->getJson("/api/resources/{$resource->id}/bookings")->assertOk()->assertExactJson([]);
+    $this->getJson("/api/resources/{$resource->id}/bookings".listWindow())->assertOk()->assertExactJson([]);
     Log::shouldHaveReceived('warning')->once()->with(
         'Failed to record request metrics.', Mockery::on(fn (array $context) => $context['exception'] === $failure)
     );

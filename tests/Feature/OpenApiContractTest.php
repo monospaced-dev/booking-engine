@@ -27,13 +27,18 @@ it('validates real booking create replay list conflict and delete responses', fu
     $replayed = $this->postJson($path, $payload, ['Idempotency-Key' => 'spec-booking'])
         ->assertOk()->assertOpenApi($operation, 'post');
     expect($replayed->json())->toEqual($created->json());
-    $this->getJson($path)->assertOk()->assertOpenApi($operation, 'get');
+    $this->getJson($path.listWindow())->assertOk()->assertOpenApi($operation, 'get');
     $conflict = $this->postJson($path, $payload)->assertConflict()->assertOpenApi($operation, 'post');
     expect($conflict->json('error'))->toBe($conflict->json('message'));
     $this->deleteJson($path.'/'.$created->json('id'))->assertNoContent()
         ->assertOpenApi('/resources/{resource}/bookings/{booking}', 'delete');
-    $this->deleteJson($path.'/'.$created->json('id'))->assertNotFound()
+    // Cancelling again is a no-op; the cancelled booking stays readable.
+    $this->deleteJson($path.'/'.$created->json('id'))->assertNoContent()
         ->assertOpenApi('/resources/{resource}/bookings/{booking}', 'delete');
+    $this->getJson($path.'/'.$created->json('id'))->assertOk()->assertJsonPath('status', 'cancelled')
+        ->assertOpenApi('/resources/{resource}/bookings/{booking}', 'get');
+    $this->getJson($path.listWindow().'&include_cancelled=true')->assertOk()->assertJsonCount(1)
+        ->assertOpenApi($operation, 'get');
 })->with(['empty metadata' => [[]], 'populated metadata' => [['appointment_id' => 7]]]);
 
 it('validates resource create and find responses', function () {
@@ -41,6 +46,10 @@ it('validates resource create and find responses', function () {
     $payload = ['external_type' => 'inspector', 'external_id' => 7];
     $created = $this->postJson('/api/resources', $payload)->assertCreated()->assertOpenApi('/resources', 'post');
     $this->postJson('/api/resources', $payload)->assertOk()->assertOpenApi('/resources', 'post');
+    $uri = '/api/resources/'.$created->json('id');
+    $this->getJson($uri)->assertOk()->assertOpenApi('/resources/{resource}', 'get');
+    $this->patchJson($uri, ['active' => false])->assertOk()->assertOpenApi('/resources/{resource}', 'patch');
+    $this->postJson('/api/resources', $payload)->assertOk()->assertJsonPath('active', false)->assertOpenApi('/resources', 'post');
 
 });
 
@@ -49,9 +58,10 @@ it('validates blackout create list and delete responses', function (array $paylo
     $this->withHeaders(apiKeyHeader());
     $path = "/api/resources/{$resource->id}/blackouts";
     $operation = '/resources/{resource}/blackouts';
-    $this->getJson($path)->assertOk()->assertExactJson([])->assertOpenApi($operation, 'get');
-    $created = $this->postJson($path, $payload)->assertCreated()->assertOpenApi($operation, 'post');
-    $this->getJson($path)->assertOk()->assertOpenApi($operation, 'get');
+    $this->getJson($path.listWindow())->assertOk()->assertExactJson([])->assertOpenApi($operation, 'get');
+    $created = $this->postJson($path, $payload, ['Idempotency-Key' => 'spec-blackout'])->assertCreated()->assertOpenApi($operation, 'post');
+    $this->postJson($path, $payload, ['Idempotency-Key' => 'spec-blackout'])->assertOk()->assertOpenApi($operation, 'post');
+    $this->getJson($path.listWindow())->assertOk()->assertOpenApi($operation, 'get');
     $this->deleteJson($path.'/'.$created->json('id'))->assertNoContent()
         ->assertOpenApi('/resources/{resource}/blackouts/{blackout}', 'delete');
     $this->deleteJson($path.'/'.$created->json('id'))->assertNotFound()
@@ -91,6 +101,7 @@ it('validates 401 on every protected operation', function (string $method, strin
     $this->json($method, $uri)->assertUnauthorized()->assertOpenApi($operation, $method);
 })->with([
     ['post', '/busy'], ['post', '/resources'],
+    ['get', '/resources/{resource}'], ['patch', '/resources/{resource}'],
     ['get', '/resources/{resource}/bookings'], ['post', '/resources/{resource}/bookings'],
     ['get', '/resources/{resource}/bookings/{booking}'], ['patch', '/resources/{resource}/bookings/{booking}'],
     ['delete', '/resources/{resource}/bookings/{booking}'], ['get', '/resources/{resource}/busy'],
@@ -103,6 +114,7 @@ it('validates missing-resource 404 on every resource-bound operation', function 
     $uri = '/api'.strtr($operation, ['{resource}' => 999999, '{booking}' => 999999, '{blackout}' => 999999]);
     $this->json($method, $uri)->assertNotFound()->assertOpenApi($operation, $method);
 })->with([
+    ['get', '/resources/{resource}'], ['patch', '/resources/{resource}'],
     ['get', '/resources/{resource}/bookings'],
     ['post', '/resources/{resource}/bookings'], ['get', '/resources/{resource}/bookings/{booking}'], ['patch', '/resources/{resource}/bookings/{booking}'], ['delete', '/resources/{resource}/bookings/{booking}'],
     ['get', '/resources/{resource}/busy'], ['get', '/resources/{resource}/blackouts'],
@@ -118,7 +130,7 @@ it('validates 422 on every operation accepting validated inputs', function (stri
     }
     $this->json($method, $uri)->assertUnprocessable()->assertOpenApi($operation, $method);
 })->with([
-    ['post', '/busy'], ['post', '/resources'], ['get', '/resources/{resource}/bookings'],
+    ['post', '/busy'], ['post', '/resources'], ['patch', '/resources/{resource}'], ['get', '/resources/{resource}/bookings'],
     ['post', '/resources/{resource}/bookings'], ['get', '/resources/{resource}/busy'],
     ['post', '/resources/{resource}/blackouts'], ['get', '/resources/{resource}/blackouts'],
 ]);

@@ -41,7 +41,7 @@ it('filters expired holds from both busy endpoints and booking lists', function 
     $window = ['from' => $this->payload['starts_at'], 'to' => $this->payload['ends_at']];
     $this->getJson("/api/resources/{$this->resource->id}/busy?".http_build_query($window))->assertExactJson([]);
     $this->postJson('/api/busy', $window + ['resource_ids' => [$this->resource->id]])->assertJsonPath('busy.'.$this->resource->id, []);
-    $this->getJson($this->path)->assertExactJson([]);
+    $this->getJson($this->path.listWindow())->assertExactJson([]);
     $this->getJson($this->path.'?'.http_build_query($window))->assertExactJson([]);
     $this->assertDatabaseHas('bookings', ['id' => $hold->json('id')]);
 });
@@ -133,12 +133,14 @@ it('enforces held and confirmed state invariants in Postgres', function (string 
     }
 })->with(["status = 'held'", 'expires_at = now()', "status = 'cancelled'", 'hold_seconds = 59']);
 
-it('returns not found for a live hold under the wrong parent or after explicit release', function () {
+it('returns not found under the wrong parent and booking_cancelled after explicit release', function () {
     $hold = $this->postJson($this->path, $this->payload + ['hold_seconds' => 60])->assertCreated();
     $other = Resource::factory()->create();
     $this->postJson("/api/resources/{$other->id}/bookings/{$hold->json('id')}/confirm")->assertNotFound()->assertJsonPath('code', 'not_found');
     $this->deleteJson($this->path.'/'.$hold->json('id'))->assertNoContent();
-    $this->postJson($this->path.'/'.$hold->json('id').'/confirm')->assertNotFound()->assertJsonPath('code', 'not_found');
+    $this->postJson($this->path.'/'.$hold->json('id').'/confirm')->assertConflict()->assertJsonPath('code', 'booking_cancelled')
+        ->assertOpenApi('/resources/{resource}/bookings/{booking}/confirm', 'post');
+    $this->getJson($this->path.'/'.$hold->json('id'))->assertOk()->assertJsonPath('status', 'cancelled')->assertJsonPath('expires_at', null);
 });
 
 it('prunes only resource receipts older than 24 hours on the next cleanup', function (string $method) {

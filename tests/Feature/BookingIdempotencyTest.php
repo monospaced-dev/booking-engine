@@ -132,7 +132,7 @@ it('rejects a replay whose stored payload differs', function (array $changes) {
     $this->withHeaders($this->headers)->postJson("/api/resources/{$this->resource->id}/bookings", array_replace($payload, $changes), ['Idempotency-Key' => 'payload-key'])
         ->assertStatus(422)->assertJsonPath('code', 'idempotency_mismatch')
         ->assertOpenApi('/resources/{resource}/bookings', 'post');
-    $stored = $this->withHeaders($this->headers)->getJson("/api/resources/{$this->resource->id}/bookings");
+    $stored = $this->withHeaders($this->headers)->getJson("/api/resources/{$this->resource->id}/bookings".listWindow());
     $stored->assertExactJson([$first->json()]);
 })->with([
     'start' => [['starts_at' => '2026-08-03T14:10:00Z']],

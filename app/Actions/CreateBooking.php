@@ -3,8 +3,10 @@
 namespace App\Actions;
 
 use App\Exceptions\BookingConflictException;
+use App\Exceptions\ResourceInactiveException;
 use App\Helpers\BookingRange;
 use App\Models\Booking;
+use App\Models\Resource;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -13,6 +15,7 @@ class CreateBooking
 {
     /**
      * @throws BookingConflictException
+     * @throws ResourceInactiveException
      */
     public function handle(
         int $resourceId,
@@ -30,6 +33,7 @@ class CreateBooking
             // Wrapped in DB::transaction() so a failed INSERT rolls back to a
             // savepoint rather than aborting any enclosing transaction
             $row = DB::transaction(function () use ($resourceId, $externalType, $externalId, $during, $metadata, $idempotencyKey, $holdSeconds) {
+                Resource::lockActiveForWrite($resourceId);
                 ExpireBookingHolds::handle($resourceId);
 
                 return DB::selectOne(

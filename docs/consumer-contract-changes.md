@@ -423,3 +423,45 @@ their decimal text in place (indexes are rebuilt; the tables are locked briefly)
 The previous application keeps working against the new schema, so the migration
 can run before the new image. Rolling back the column change fails atomically once
 any non-numeric id has been stored.
+
+
+## Bounded lists, soft cancel, resource deactivation, blackout idempotency
+
+Implemented on `feat/bounded-lists-soft-cancel-deactivation`. Contract source:
+[openapi.yaml](openapi.yaml).
+
+| Surface | Before | After |
+| --- | --- | --- |
+| GET `/resources/{resource}/bookings`, GET `/resources/{resource}/blackouts` | `from`/`to` optional; no window returned every row | `from` and `to` required, at most 366 elapsed days apart. Missing, incomplete or longer windows return 422 `validation_failed`. |
+| DELETE `/resources/{resource}/bookings/{booking}` | Hard delete; a second DELETE returned 404 | Soft cancel, still 204: `status` becomes `cancelled`, `cancelled_at` is set, `expires_at` is cleared and `lock_version` increments. Repeating it returns 204 unchanged, even with a stale If-Match. The slot is free immediately. |
+| Booking objects | `status` was `held` or `confirmed` | `status` can also be `cancelled`; new nullable `cancelled_at` on every booking object. |
+| GET bookings list | n/a | Excludes cancelled bookings unless `include_cancelled=true` (or `1`). Expired holds are never listed. |
+| GET single booking | 404 after delete | Returns the cancelled booking. |
+| PATCH or confirm a cancelled booking | 404 after delete | 409 `booking_cancelled`; nothing changes. PATCH reports this before checking If-Match. |
+| POST bookings, retrying the key of a cancelled booking | 201 (the old row was gone) | 200 replay of the cancelled booking; a different payload is 422 `idempotency_mismatch`. |
+| GET `/resources/{resource}` | 404 route | 200 `{id, external_type, external_id, active, deactivated_at}`. |
+| PATCH `/resources/{resource}` | 404 route | `{"active": false}` deactivates, `{"active": true}` reactivates; repeats keep the original `deactivated_at`. 422 if `active` is missing or not boolean. |
+| PUT `/resources/{resource}` | 404 `route_not_found` | 405 `method_not_allowed`, because the path now exists. |
+| POST `/resources` response | `{id, external_type, external_id, created}` | Adds `active` and `deactivated_at`. Finding a deactivated resource returns it with `active: false`; it is not reactivated. |
+| Writes on a deactivated resource | n/a | POST/PATCH bookings, confirm, POST blackouts return 409 `resource_inactive`. Reads, busy queries, matching idempotent replays, already-confirmed confirm retries, cancellations and blackout deletes still work. |
+| POST `/resources/{resource}/blackouts` | `Idempotency-Key` ignored | Optional key with the booking rules: a matching retry (UTC-second times and note) returns 200 with the stored blackout, a different payload returns 422 `idempotency_mismatch`, and an invalid key returns 422 `validation_failed`. Deleting the blackout frees the key. Blackout objects gain `idempotency_key`. |
+
+**Consumer action:** send a window on every booking and blackout list. Treat
+`status: cancelled` as a valid booking state. Read `active` before offering a
+resource. Handle 409 `resource_inactive` and `booking_cancelled`.
+
+**Migrations (three, all transactional):**
+
+- `blackouts.idempotency_key` with a partial unique index on `(resource_id, idempotency_key)`.
+- `resources.deactivated_at`, nullable, so no backfill is needed.
+- `bookings.cancelled_at`, plus two constraint changes. The state CHECK gains
+  the `cancelled` state, and `bookings_no_overlap` is rebuilt as a partial
+  exclusion constraint that ignores cancelled rows. Rebuilding the GiST index locks
+  `bookings` briefly. The previous application still works against this schema,
+  because it never writes `cancelled`. Rolling back fails atomically while any
+  cancelled booking exists.
+
+Concurrency: booking creation, reschedule, confirm and blackout creation take
+`SELECT … FOR SHARE` on the resource row inside their transaction, and
+deactivation is an `UPDATE` of that row. One of them therefore waits for the
+other. The foreign key's own lock (`FOR KEY SHARE`) would not have blocked it.

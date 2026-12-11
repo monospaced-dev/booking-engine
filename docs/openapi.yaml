@@ -13,6 +13,10 @@ info:
     No tenant field or header is accepted for choosing a tenant; response shapes
     are unchanged. Idempotency keys remain scoped to a resource within its tenant.
     Busy endpoints and booking lists exclude expired holds using database now().
+    Booking and blackout lists require a from/to window of at most 366 days.
+    DELETE on a booking is a soft cancel: the row stays readable with status
+    cancelled and no longer blocks time. A deactivated resource stays readable
+    but refuses new busy time with 409 resource_inactive.
     All response timestamps use UTC seconds precision: YYYY-MM-DDTHH:mm:ss+00:00.
     Intervals are half-open [start, end). Datetime inputs require an explicit
     offset (Z or +/-HH:mm). Blackouts are stored as instant ranges with the same explicit-offset inputs.
@@ -67,6 +71,7 @@ paths:
         Finds or creates by external_type and external_id within the key's tenant: 201 on creation,
         200 for an existing identity, including concurrent creation races.
         Resources have no timezone; unknown input fields are ignored.
+        Finding a deactivated resource returns it unchanged (active=false); it is never reactivated here.
       requestBody:
         required: true
         content:
@@ -100,24 +105,77 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '422': {$ref: '#/components/responses/ValidationFailed'}
         default: {$ref: '#/components/responses/Error'}
+  /resources/{resource}:
+    parameters:
+      - {$ref: '#/components/parameters/ResourceId'}
+    get:
+      operationId: getResource
+      summary: Get a resource, including whether it is active
+      responses:
+        '200':
+          description: Resource
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Resource'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: updateResource
+      summary: Deactivate or reactivate a resource
+      description: |
+        active=false sets deactivated_at from the database clock; active=true clears it.
+        Repeating either is a no-op that keeps the original deactivated_at.
+        While deactivated, creating or rescheduling bookings, confirming holds and
+        creating blackouts return 409 resource_inactive. Reads, busy queries,
+        idempotent replays of existing rows, cancellations and blackout deletes still work.
+        Deactivation waits for in-flight writes on the resource and vice versa.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [active]
+              properties:
+                active: {type: boolean}
+      responses:
+        '200':
+          description: Updated resource
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Resource'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        default: {$ref: '#/components/responses/Error'}
   /resources/{resource}/bookings:
     parameters:
       - {$ref: '#/components/parameters/ResourceId'}
     get:
       operationId: listBookings
-      summary: List this resource's bookings
+      summary: List this resource's bookings in a window
       description: |
-        Ordered by range start ascending, then id ascending; no pagination. With both from and to, returns
-        bookings overlapping the half-open window; ranges are not clipped.
-        Expired holds are excluded using the database clock.
-        The two bounds must be supplied together, with to later than from.
+        Returns bookings overlapping the required half-open [from, to) window, ordered by
+        range start ascending, then id ascending; ranges are not clipped. to must be later
+        than from and at most 366 elapsed days after it (422 validation_failed otherwise).
+        Expired holds are always excluded using the database clock. Cancelled bookings are
+        excluded unless include_cancelled is true.
       parameters:
         - name: from
           in: query
+          required: true
           schema: {$ref: '#/components/schemas/DatetimeInput'}
         - name: to
           in: query
+          required: true
           schema: {$ref: '#/components/schemas/DatetimeInput'}
+        - name: include_cancelled
+          in: query
+          required: false
+          schema: {type: string, enum: ['true', 'false', '1', '0']}
       responses:
         '200':
           description: Bookings, or an empty array
@@ -152,11 +210,10 @@ paths:
         transactionally before insertion; a key from a removed hold may create a new booking.
         Supplied keys must contain 1–128 ASCII letters, digits, underscores or hyphens.
         Invalid keys return 422 with validation_failed.
+        A key whose booking was later cancelled replays that cancelled booking (200, status cancelled).
+        A deactivated resource returns 409 resource_inactive, except for a matching replay.
       parameters:
-        - name: Idempotency-Key
-          in: header
-          required: false
-          schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
         required: true
         content:
@@ -194,39 +251,14 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Overlapping booking
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [message, code, error]
-                properties:
-                  message: {type: string}
-                  code: {type: string, enum: [booking_conflict]}
-                  error: {type: string, description: Retained legacy alias of message}
-        '422':
-          description: Invalid input or key (validation_failed), or key reuse with a different payload (idempotency_mismatch)
+          description: Overlapping booking (booking_conflict) or deactivated resource (resource_inactive)
           content:
             application/json:
               schema:
                 oneOf:
-                  - type: object
-                    required: [message, code, errors]
-                    properties:
-                      message: {type: string}
-                      code: {type: string, enum: [validation_failed]}
-                      errors:
-                        type: object
-                        additionalProperties:
-                          type: array
-                          items: {type: string}
-                  - type: object
-                    additionalProperties: false
-                    required: [message, code]
-                    properties:
-                      message: {type: string}
-                      code: {type: string, enum: [idempotency_mismatch]}
+                  - {$ref: '#/components/schemas/BookingConflictError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
+        '422': {$ref: '#/components/responses/ValidationOrIdempotencyMismatch'}
         default: {$ref: '#/components/responses/Error'}
   /resources/{resource}/bookings/{booking}/confirm:
     parameters:
@@ -248,6 +280,8 @@ paths:
         Wrong parent or missing ID returns 404 not_found.
         Optional If-Match follows DELETE rules; stale or invalid tags return 412.
         No hold extension is supported. Expiry uses the transaction's database clock.
+        A cancelled booking returns 409 booking_cancelled. A live hold on a deactivated
+        resource returns 409 resource_inactive; an already-confirmed retry still returns 200.
       parameters:
         - name: If-Match
           in: header
@@ -261,6 +295,14 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Booking'}
+        '409':
+          description: Booking cancelled (booking_cancelled) or resource deactivated (resource_inactive)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/BookingCancelledError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
         '410':
           description: Hold expired, including after transactional cleanup deleted it
           content:
@@ -327,6 +369,8 @@ paths:
         Idempotency-Key is ignored and the stored key is left untouched. A subsequent
         POST retry with the original key and original times returns 422
         idempotency_mismatch after the times have changed.
+        A cancelled booking returns 409 booking_cancelled (checked before the version).
+        A deactivated resource returns 409 resource_inactive.
       parameters:
         - name: If-Match
           in: header
@@ -358,17 +402,14 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Overlapping booking; previous range and version retained
+          description: Overlap, cancelled booking or deactivated resource; previous range and version retained
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                required: [message, code, error]
-                properties:
-                  message: {type: string}
-                  code: {type: string, enum: [booking_conflict]}
-                  error: {type: string}
+                oneOf:
+                  - {$ref: '#/components/schemas/BookingConflictError'}
+                  - {$ref: '#/components/schemas/BookingCancelledError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
         '412':
           description: If-Match does not match the current version
           content:
@@ -395,12 +436,17 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     delete:
       operationId: deleteBooking
-      summary: Delete a booking belonging to this resource
+      summary: Cancel a booking belonging to this resource
       description: |
-        Without If-Match deletion is unconditional. When supplied, one strong quoted
-        lock_version must match in the same parent-scoped DELETE statement. Stale,
+        Soft cancel: sets status cancelled and cancelled_at (database clock), clears
+        expires_at and increments lock_version. The booking stays readable through GET
+        and include_cancelled lists, and stops blocking time immediately. Holds can be
+        cancelled the same way. Cancelling an already-cancelled booking returns 204 unchanged.
+        Without If-Match cancellation is unconditional. When supplied, one strong quoted
+        lock_version must match in the same parent-scoped UPDATE statement. Stale,
         weak, wildcard, list or malformed tags return 412 precondition_failed and
-        retain the booking. Missing or foreign bookings return 404.
+        leave the booking unchanged. Missing or foreign bookings return 404. Cancelling
+        is allowed on a deactivated resource.
       parameters:
         - name: If-Match
           in: header
@@ -413,7 +459,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         '412':
-          description: If-Match does not match the current version; booking retained
+          description: If-Match does not match the current version; booking unchanged
           content:
             application/json:
               schema:
@@ -513,14 +559,18 @@ paths:
       - {$ref: '#/components/parameters/ResourceId'}
     get:
       operationId: listBlackouts
-      summary: List this resource's blackout ranges
-      description: Both from/to or neither; half-open overlap, unclipped rows, ordered by range start ascending then id ascending.
+      summary: List this resource's blackout ranges in a window
+      description: |
+        Required half-open [from, to) window of at most 366 elapsed days; unclipped
+        overlapping rows, ordered by range start ascending then id ascending.
       parameters:
         - name: from
           in: query
+          required: true
           schema: {$ref: '#/components/schemas/DatetimeInput'}
         - name: to
           in: query
+          required: true
           schema: {$ref: '#/components/schemas/DatetimeInput'}
       responses:
         '200':
@@ -541,7 +591,14 @@ paths:
       description: |
         Explicit offsets required; end after start, at most 366 elapsed days.
         Overnight and multi-day ranges allowed. Overlapping blackouts are allowed.
-        No idempotency, PATCH or lock_version; bookings may overlap blackouts.
+        No PATCH or lock_version; bookings may overlap blackouts.
+        Optional Idempotency-Key, scoped to the resource like bookings: a matching
+        retry (UTC-second starts_at/ends_at and note) returns the stored blackout with
+        200, including concurrent retries; a different payload returns 422
+        idempotency_mismatch. Deleting a blackout frees its key.
+        A deactivated resource returns 409 resource_inactive, except for a matching replay.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
         required: true
         content:
@@ -559,10 +616,20 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Blackout'}
+        '200':
+          description: Full stored blackout on idempotency replay
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Blackout'}
+        '409':
+          description: Resource deactivated
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ResourceInactiveError'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '422': {$ref: '#/components/responses/ValidationOrIdempotencyMismatch'}
         default: {$ref: '#/components/responses/Error'}
   /resources/{resource}/blackouts/{blackout}:
     parameters:
@@ -592,12 +659,39 @@ components:
       in: header
       name: X-API-Key
   parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]{1,128}$'}
     ResourceId:
       name: resource
       in: path
       required: true
       schema: {type: integer, minimum: 1, maximum: 999999999999999999}
   responses:
+    ValidationOrIdempotencyMismatch:
+      description: Invalid input or key (validation_failed), or key reuse with a different payload (idempotency_mismatch)
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - type: object
+                required: [message, code, errors]
+                properties:
+                  message: {type: string}
+                  code: {type: string, enum: [validation_failed]}
+                  errors:
+                    type: object
+                    additionalProperties:
+                      type: array
+                      items: {type: string}
+              - type: object
+                additionalProperties: false
+                required: [message, code]
+                properties:
+                  message: {type: string}
+                  code: {type: string, enum: [idempotency_mismatch]}
     TooManyRequests:
       description: Per-API-key request limit exceeded (default 600 per minute).
       headers:
@@ -687,15 +781,59 @@ components:
       type: string
       pattern: '^[A-Za-z0-9._:-]{1,255}$'
       example: '01JF3Q8Z5X2M7K9V4T6B1N0C8D'
-    ResourceResult:
+    Resource:
       type: object
       additionalProperties: false
-      required: [id, external_type, external_id, created]
+      required: [id, external_type, external_id, active, deactivated_at]
       properties:
         id: {type: integer}
         external_type: {type: string}
         external_id: {$ref: '#/components/schemas/ExternalId'}
+        active: {type: boolean}
+        deactivated_at:
+          type: string
+          nullable: true
+          format: date-time
+          description: Database-clock deactivation time; null while active.
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$'
+    ResourceResult:
+      type: object
+      additionalProperties: false
+      required: [id, external_type, external_id, active, deactivated_at, created]
+      properties:
+        id: {type: integer}
+        external_type: {type: string}
+        external_id: {$ref: '#/components/schemas/ExternalId'}
+        active: {type: boolean}
+        deactivated_at:
+          type: string
+          nullable: true
+          format: date-time
+          description: Database-clock deactivation time; null while active.
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$'
         created: {type: boolean}
+    BookingConflictError:
+      type: object
+      additionalProperties: false
+      required: [message, code, error]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [booking_conflict]}
+        error: {type: string, description: Retained legacy alias of message}
+    BookingCancelledError:
+      type: object
+      additionalProperties: false
+      required: [message, code]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [booking_cancelled]}
+    ResourceInactiveError:
+      type: object
+      additionalProperties: false
+      required: [message, code]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [resource_inactive]}
     Metadata:
       type: object
       maxProperties: 20
@@ -715,7 +853,7 @@ components:
     Booking:
       type: object
       additionalProperties: false
-      required: [id, resource_id, external_type, external_id, metadata, idempotency_key, starts_at, ends_at, created_at, updated_at, lock_version, status, expires_at]
+      required: [id, resource_id, external_type, external_id, metadata, idempotency_key, starts_at, ends_at, created_at, updated_at, lock_version, status, expires_at, cancelled_at]
       properties:
         id: {type: integer}
         resource_id: {type: integer}
@@ -723,12 +861,18 @@ components:
         external_id: {$ref: '#/components/schemas/ExternalId'}
         metadata:
           $ref: '#/components/schemas/Metadata'
-        status: {type: string, enum: [held, confirmed]}
+        status: {type: string, enum: [held, confirmed, cancelled]}
         expires_at:
           type: string
           nullable: true
           format: date-time
-          description: Database-clock expiry for held bookings; null when confirmed.
+          description: Database-clock expiry for held bookings; null when confirmed or cancelled.
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$'
+        cancelled_at:
+          type: string
+          nullable: true
+          format: date-time
+          description: Database-clock cancellation time; null unless status is cancelled.
           pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$'
         lock_version: {type: integer, minimum: 1}
         idempotency_key: {type: string, nullable: true}
@@ -739,12 +883,13 @@ components:
     Blackout:
       type: object
       additionalProperties: false
-      required: [id, resource_id, starts_at, ends_at, note, created_at, updated_at]
+      required: [id, resource_id, starts_at, ends_at, note, idempotency_key, created_at, updated_at]
       properties:
         id: {type: integer}
         resource_id: {type: integer}
         starts_at: {$ref: '#/components/schemas/UtcTimestamp'}
         ends_at: {$ref: '#/components/schemas/UtcTimestamp'}
         note: {type: string, nullable: true, maxLength: 255}
+        idempotency_key: {type: string, nullable: true}
         created_at: {$ref: '#/components/schemas/UtcTimestamp'}
         updated_at: {$ref: '#/components/schemas/UtcTimestamp'}

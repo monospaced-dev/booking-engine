@@ -9,7 +9,8 @@ it('creates a resource by identity alone with 201 and finds it with 200', functi
     $created = $this->postJson('/api/resources', $payload)->assertCreated()->assertJsonPath('created', true);
     $found = $this->postJson('/api/resources', $payload)->assertOk()->assertJsonPath('created', false);
     expect($created->json('id'))->toBe($found->json('id'));
-    expect(array_keys($created->json()))->toEqualCanonicalizing(['id', 'external_type', 'external_id', 'created']);
+    expect(array_keys($created->json()))->toEqualCanonicalizing(['id', 'external_type', 'external_id', 'active', 'deactivated_at', 'created']);
+    $created->assertJsonPath('active', true)->assertJsonPath('deactivated_at', null);
     $this->assertDatabaseCount('resources', 1);
 });
 
@@ -58,7 +59,7 @@ it('copies a string external_id onto bookings', function () {
     $this->postJson("/api/resources/{$id}/bookings", ['starts_at' => '2026-12-01T09:00:00-06:00', 'ends_at' => '2026-12-01T10:00:00-06:00'])
         ->assertCreated()->assertJsonPath('external_id', 'stylist:ab12')
         ->assertOpenApi('/resources/{resource}/bookings', 'post');
-    $this->getJson("/api/resources/{$id}/bookings")->assertOk()->assertJsonPath('0.external_id', 'stylist:ab12');
+    $this->getJson("/api/resources/{$id}/bookings".listWindow())->assertOk()->assertJsonPath('0.external_id', 'stylist:ab12');
 });
 
 it('stores external_id as varchar on resources and bookings', function () {
@@ -69,7 +70,7 @@ it('stores external_id as varchar on resources and bookings', function () {
 
 it('ignores obsolete timezone input when finding a resource', function () {
     $resource = Resource::factory()->create();
-    $before = $resource->getAttributes();
+    $before = $resource->fresh()->getAttributes();
     $this->withHeaders(apiKeyHeader())->postJson('/api/resources', [
         'external_type' => $resource->external_type, 'external_id' => $resource->external_id, 'timezone' => 'not/a/zone',
     ])->assertOk()->assertJsonMissingPath('timezone')->assertJsonPath('created', false);
@@ -79,6 +80,6 @@ it('ignores obsolete timezone input when finding a resource', function () {
 it('removes resource timezone storage and the PUT endpoint', function () {
     $resource = Resource::factory()->create();
     $this->withHeaders(apiKeyHeader())->putJson("/api/resources/{$resource->id}", ['timezone' => 'UTC'])
-        ->assertNotFound()->assertJsonPath('code', 'route_not_found');
+        ->assertStatus(405)->assertJsonPath('code', 'method_not_allowed');
     expect(Schema::hasColumn('resources', 'timezone'))->toBeFalse();
 });

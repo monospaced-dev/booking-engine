@@ -17,7 +17,7 @@ it('returns the same full booking and quoted version on POST replay GET and list
     $this->getJson($this->uri)->assertOk()->assertOpenApi('/resources/{resource}/bookings/{booking}', 'get')->assertExactJson($this->created->json())->assertHeader('ETag', '"1"');
     $this->postJson($this->path, $this->times + ['metadata' => ['appointment_id' => 7]], ['Idempotency-Key' => 'original'])
         ->assertOk()->assertHeader('ETag', '"1"')->assertExactJson($this->created->json());
-    expect($this->getJson($this->path)->json(0))->toEqual($this->created->json());
+    expect($this->getJson($this->path.listWindow())->json(0))->toEqual($this->created->json());
 });
 
 it('returns not_found for missing booking resource and wrong parent', function (string $method, string $target) {

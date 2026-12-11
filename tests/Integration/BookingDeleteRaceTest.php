@@ -27,7 +27,7 @@ it('rechecks DELETE If-Match after a competing PATCH commits', function () {
     stream_set_timeout($pipes[2], 15);
     $started = false;
     $connection->beforeExecuting(function (string $query) use (&$started, $pipes, $connection, $resource, $target, $requestPid, $mode, $uri, $headers) {
-        if ($started || ! str_starts_with($query, 'delete from "bookings"')) {
+        if ($started || ! str_starts_with($query, "UPDATE bookings SET status = 'cancelled'")) {
             return;
         }
         $started = true;

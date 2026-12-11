@@ -7,7 +7,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 
 uses(RefreshDatabase::class);
 
-it('deletes a booking when it belongs to the resource in the URL', function () {
+it('cancels a booking when it belongs to the resource in the URL', function () {
     $resource = Resource::factory()->create();
     $headers = apiKeyHeader();
 
@@ -24,7 +24,7 @@ it('deletes a booking when it belongs to the resource in the URL', function () {
         ->deleteJson("/api/resources/{$resource->id}/bookings/{$booking->id}");
 
     $response->assertStatus(204);
-    $this->assertDatabaseMissing('bookings', ['id' => $booking->id]);
+    $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'cancelled', 'lock_version' => 2]);
 });
 
 it('returns 404 when deleting a booking through the wrong resource', function () {
@@ -45,5 +45,5 @@ it('returns 404 when deleting a booking through the wrong resource', function ()
         ->deleteJson("/api/resources/{$resourceB->id}/bookings/{$booking->id}");
 
     $response->assertStatus(404)->assertJsonPath('code', 'not_found')->assertOpenApi('/resources/{resource}/bookings/{booking}', 'delete');
-    $this->assertDatabaseHas('bookings', ['id' => $booking->id]);
+    $this->assertDatabaseHas('bookings', ['id' => $booking->id, 'status' => 'confirmed']);
 });

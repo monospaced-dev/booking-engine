@@ -16,7 +16,7 @@ it('lists only this resource bookings without exposing the database range', func
         (new CreateBooking)->handle($resource->id, $resource->external_type, $resource->external_id,
             Carbon::parse('2026-07-21T09:00:00Z'), Carbon::parse('2026-07-21T10:00:00Z'));
     }
-    $response = $this->getJson($this->path)->assertOk()->assertOpenApi('/resources/{resource}/bookings', 'get');
+    $response = $this->getJson($this->path.listWindow())->assertOk()->assertOpenApi('/resources/{resource}/bookings', 'get');
     expect($response->json())->toHaveCount(1);
     expect($response->json('0.resource_id'))->toBe($this->resource->id);
     expect($response->json('0'))->not->toHaveKey('during');
@@ -39,7 +39,7 @@ it('executes the Postgres overlap predicate with half-open boundaries and offset
 });
 
 it('returns an empty booking array for an empty resource or disjoint window', function () {
-    $this->getJson($this->path)->assertOk()->assertExactJson([])->assertOpenApi('/resources/{resource}/bookings', 'get');
+    $this->getJson($this->path.listWindow())->assertOk()->assertExactJson([])->assertOpenApi('/resources/{resource}/bookings', 'get');
     (new CreateBooking)->handle($this->resource->id, $this->resource->external_type, $this->resource->external_id,
         Carbon::parse('2026-07-21T09:00:00Z'), Carbon::parse('2026-07-21T10:00:00Z'));
     $this->getJson($this->path.'?'.http_build_query(['from' => '2026-07-22T09:00:00Z', 'to' => '2026-07-22T10:00:00Z']))
@@ -50,8 +50,16 @@ it('rejects incomplete reversed or naive booking windows', function (array $quer
     $this->getJson($this->path.'?'.http_build_query($query))->assertUnprocessable()
         ->assertJsonValidationErrors($field)->assertOpenApi('/resources/{resource}/bookings', 'get');
 })->with([
+    [[], 'from'],
+    [[], 'to'],
+    [['from' => '2026-01-01T00:00:00Z', 'to' => '2027-01-02T00:00:01Z'], 'to'],
     [['from' => '2026-07-21T09:00:00Z'], 'to'],
     [['to' => '2026-07-21T10:00:00Z'], 'from'],
     [['from' => '2026-07-21T10:00:00Z', 'to' => '2026-07-21T09:00:00Z'], 'to'],
     [['from' => '2026-07-21T09:00:00', 'to' => '2026-07-21T10:00:00Z'], 'from'],
 ]);
+
+it('accepts a window of exactly 366 days', function () {
+    $this->getJson($this->path.listWindow('2026-01-01T00:00:00Z', '2027-01-02T00:00:00Z'))->assertOk()
+        ->assertExactJson([])->assertOpenApi('/resources/{resource}/bookings', 'get');
+});
