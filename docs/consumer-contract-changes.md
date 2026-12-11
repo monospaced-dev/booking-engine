@@ -398,3 +398,28 @@ leave business data unchanged. Additional coverage proves separate external
 identities, batch query scoping, replay/hold isolation, legacy backfill, database
 constraints, central untyped bindings, provisioning lifecycle and atomic rollback
 refusal. Pint and `git diff --check` pass.
+
+
+## Provisioning and resource identity
+
+Implemented on `fix/provisioning-and-identity-gaps`. Contract source:
+[openapi.yaml](openapi.yaml).
+
+| Surface | Before | After |
+| --- | --- | --- |
+| POST `/resources`, `external_id` | JSON integer only | JSON integer, or a string of 1-255 characters from `[A-Za-z0-9._:-]` (integers, UUIDs, ULIDs, `stylist:12`). Other strings, floats, booleans and arrays return 422 `validation_failed`. |
+| `external_id` in resource and booking responses | Integer | Always a string, e.g. `"123"`. Integer `42` and string `"42"` are the same identity (200 on the second call). |
+| POST `/resources`, `external_type` | Any string; over 255 characters returned 500 | 1-255 characters; longer values return 422 `validation_failed`. |
+| `apikey:deactivate`, `apikey:reactivate` | `--name` only, first match across all tenants | Require `--name` and `--tenant`; affect only that tenant's key. A missing option or unknown key prints an error and exits non-zero instead of throwing. |
+| `apikey:generate` | Duplicate names allowed | Fails when the tenant already has a key with that name. Names stay reusable across tenants. |
+
+**Consumer action:** parse `external_id` as a string. Clients that send integers
+need no request change.
+
+**Migrations:** `api_keys` gains a unique `(tenant_id, name)` index; the migration
+stops with a list of offenders if duplicates already exist. `resources.external_id`
+and `bookings.external_id` become `varchar(255)`, converting existing integers to
+their decimal text in place (indexes are rebuilt; the tables are locked briefly).
+The previous application keeps working against the new schema, so the migration
+can run before the new image. Rolling back the column change fails atomically once
+any non-numeric id has been stored.

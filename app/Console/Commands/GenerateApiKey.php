@@ -33,10 +33,18 @@ class GenerateApiKey extends Command
             return self::FAILURE;
         }
 
+        if (ApiKey::where('tenant_id', $tenant->id)->where('name', $this->option('name'))->exists()) {
+            $this->error('An API key with that name already exists for this tenant.');
+
+            return self::FAILURE;
+        }
+
         $rawKey = bin2hex(random_bytes(32)); // 64 character cryptographically secure random string
         ApiKey::create(['tenant_id' => $tenant->id, 'name' => $this->option('name'), 'key' => hash('sha256', $rawKey), 'is_active' => true]);
 
         $this->info('Your API key (save this, it won\'t be shown again):');
         $this->info($rawKey);
+
+        return self::SUCCESS;
     }
 }

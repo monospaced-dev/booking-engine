@@ -41,7 +41,7 @@ All routes are under `/api`. Everything except `health` and `ping` requires an
 | --- | --- | --- |
 | `GET` | `/health` | DB connectivity check (no auth) |
 | `GET` | `/ping` | Liveness, `204` (no auth) |
-| `POST` | `/resources` | Register a resource (`external_type`, `external_id`); idempotent on the external pair |
+| `POST` | `/resources` | Register a resource (`external_type`, `external_id` as an integer or a string such as a UUID); idempotent on the external pair |
 | `GET` | `/resources/{resource}/busy?from=&to=` | Merged busy ranges in a window |
 | `GET` | `/resources/{resource}/bookings?from=&to=` | List bookings, optionally in a window |
 | `POST` | `/resources/{resource}/bookings` | Create a booking (`starts_at`, `ends_at`, optional `metadata`); `409` on overlap |
@@ -78,13 +78,15 @@ New keys require an existing tenant name:
 ```sh
 php artisan tenant:create salon-two
 php artisan apikey:generate --name=salon-two-service --tenant=salon-two
-php artisan apikey:deactivate --name=salon-two-service
-php artisan apikey:reactivate --name=salon-two-service
+php artisan apikey:deactivate --name=salon-two-service --tenant=salon-two
+php artisan apikey:reactivate --name=salon-two-service --tenant=salon-two
 ```
 
 Tenant names are unique. `tenant:create` rejects an existing name; key generation
-fails without `--tenant` or for an unknown tenant. Key lifecycle commands continue
-selecting by key name, so use distinct key names across tenants.
+fails without `--tenant`, for an unknown tenant, or when that tenant already has a
+key with the same name. Key names are unique per tenant (enforced in the database),
+so two tenants can each have a key called `service`; lifecycle commands therefore
+require both `--name` and `--tenant`.
 
 Deploy with API writes paused: migrate and deploy the tenant-aware code together,
 then resume traffic. Older writers omit the newly required tenant columns.
@@ -97,8 +99,8 @@ existing behavior.
 
 ```bash
 php artisan apikey:generate --name=inspector-service --tenant=default    # prints the key once
-php artisan apikey:deactivate --name=inspector-service
-php artisan apikey:reactivate --name=inspector-service
+php artisan apikey:deactivate --name=inspector-service --tenant=default
+php artisan apikey:reactivate --name=inspector-service --tenant=default
 ```
 
 ## Running locally

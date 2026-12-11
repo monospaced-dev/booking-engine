@@ -59,7 +59,7 @@ function apiKeyHeader(?int $tenantId = null): array
 
     ApiKey::create([
         'tenant_id' => $tenantId ?? Tenant::where('name', 'default')->value('id'),
-        'name' => 'test-key',
+        'name' => 'test-key-'.uniqid(),
         'key' => ApiKey::hashKey($plainKey),
         'is_active' => true,
     ]);

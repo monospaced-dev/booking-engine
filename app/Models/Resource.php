@@ -13,6 +13,8 @@ class Resource extends Model
 
     protected $fillable = ['tenant_id', 'external_type', 'external_id'];
 
+    protected $casts = ['external_id' => 'string'];
+
     public function scopeForTenant(Builder $query, int $tenantId): Builder
     {
         return $query->where('tenant_id', $tenantId);
