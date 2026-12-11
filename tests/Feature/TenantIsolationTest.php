@@ -133,7 +133,7 @@ it('backfills legacy keys and resources into default and preserves their API beh
     }
     $headers = ['X-API-Key' => $raw];
     $this->postJson('/api/resources', ['external_type' => 'stylist', 'external_id' => 1], $headers)->assertOk()->assertJsonPath('id', $id);
-    $this->getJson("/api/resources/{$id}/bookings", $headers)->assertOk()->assertJsonCount(1);
+    $this->getJson("/api/resources/{$id}/bookings".listWindow(), $headers)->assertOk()->assertJsonCount(1);
     $this->postJson("/api/resources/{$id}/bookings", ['starts_at' => '2026-11-01T11:00:00Z', 'ends_at' => '2026-11-01T12:00:00Z'], $headers)->assertCreated();
     $this->getJson("/api/resources/{$id}/bookings", ['X-API-Key' => 'inactive'])->assertUnauthorized();
 });

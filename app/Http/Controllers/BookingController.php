@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Actions\CreateBooking;
 use App\Actions\RescheduleBooking;
 use App\Exceptions\BookingConflictException;
+use App\Exceptions\ResourceInactiveException;
 use App\Models\Booking;
 use App\Models\Resource;
 use App\Rules\BookingDuration;
@@ -15,25 +16,20 @@ use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Validator;
 
 class BookingController extends Controller
 {
     public function index(Request $request, Resource $resource)
     {
-        $validated = $request->validate([
-            'from' => ['required_with:to', 'nullable', 'date', new ExplicitDatetimeOffset],
-            'to' => ['required_with:from', 'nullable', 'date', new ExplicitDatetimeOffset, 'after:from'],
-        ]);
+        [$from, $to] = $this->requiredWindow($request, ['include_cancelled' => ['sometimes', 'in:true,false,1,0']]);
 
-        if (! empty($validated['from']) && ! empty($validated['to'])) {
-            $bookings = $resource->bookings()->active()
-                ->overlapping(Carbon::parse($validated['from'])->utc(), Carbon::parse($validated['to'])->utc())
-                ->orderByRaw('lower(during)')->orderBy('id')->get();
+        $query = $resource->bookings()->overlapping($from, $to);
+        if ($request->boolean('include_cancelled')) {
+            $query->where(fn ($q) => $q->active()->orWhere('status', 'cancelled'));
         } else {
-            \Log::debug("BookingController: Fetching all bookings for resource {$resource->id}");
-            $bookings = $resource->bookings()->active()->orderByRaw('lower(during)')->orderBy('id')->get();
+            $query->active();
         }
+        $bookings = $query->orderByRaw('lower(during)')->orderBy('id')->get();
 
         // Parse during to starts_at and ends_at fields in json
         foreach ($bookings as $booking) {
@@ -64,12 +60,7 @@ class BookingController extends Controller
             'metadata' => ['sometimes', 'array', new FlatMetadata(is_object($json->metadata ?? null))],
         ]);
 
-        $idempotencyKey = $request->header('Idempotency-Key');
-        if ($request->headers->has('Idempotency-Key')) {
-            Validator::make(['Idempotency-Key' => $idempotencyKey], [
-                'Idempotency-Key' => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{1,128}$/D'],
-            ])->validate();
-        }
+        $idempotencyKey = $this->idempotencyKey($request);
 
         // Match the existing INSERT's UTC-second precision and validated metadata.
         $startsAt = Carbon::parse($validated['starts_at'])->utc()->startOfSecond();
@@ -123,7 +114,7 @@ class BookingController extends Controller
 
     private function replay(Resource $resource, string $key, Carbon $startsAt, Carbon $endsAt, array $metadata, ?int $holdSeconds): ?JsonResponse
     {
-        $existing = $resource->bookings()->active()->where('idempotency_key', $key)->first();
+        $existing = $resource->bookings()->replayable()->where('idempotency_key', $key)->first();
         if ($existing === null) {
             return null;
         }
@@ -134,10 +125,7 @@ class BookingController extends Controller
         $parsed = $existing->parseDuring($existing->during);
         if (! $parsed['starts_at']->equalTo($startsAt) || ! $parsed['ends_at']->equalTo($endsAt)
             || $storedMetadata !== $metadata || $existing->hold_seconds !== $holdSeconds) {
-            return response()->json([
-                'message' => 'Idempotency key has already been used with a different booking payload.',
-                'code' => 'idempotency_mismatch',
-            ], 422);
+            return $this->idempotencyMismatch('booking');
         }
 
         $existing->starts_at = $parsed['starts_at'];
@@ -176,13 +164,13 @@ class BookingController extends Controller
 
         // Accept exactly one strong, quoted version. Invalid/weak/wildcard tags
         // cannot match. Bound the integer before passing it to Postgres.
-        $tag = $request->header('If-Match');
-        if (! preg_match('/^"([1-9][0-9]{0,9})"$/D', $tag, $matches) || (int) $matches[1] > 2147483647) {
+        $version = $this->ifMatchVersion($request);
+        if ($version === false) {
             return $this->preconditionFailed();
         }
 
         try {
-            $updated = $rescheduleBooking->handle($resource->id, $booking->id, $matches[1],
+            $updated = $rescheduleBooking->handle($resource->id, $booking->id, $version,
                 Carbon::parse($validated['starts_at'])->utc()->startOfSecond(),
                 Carbon::parse($validated['ends_at'])->utc()->startOfSecond());
         } catch (BookingConflictException $e) {
@@ -190,11 +178,12 @@ class BookingController extends Controller
         }
 
         if ($updated === null) {
-            // Also handles deletion after route binding without turning it into
-            // a stale-version response for a booking that no longer exists.
-            abort_unless($resource->bookings()->whereKey($booking->id)->exists(), 404);
+            // Also handles a hold removed after route binding without turning it
+            // into a stale-version response for a booking that no longer exists.
+            $current = $resource->bookings()->whereKey($booking->id)->first();
+            abort_if($current === null, 404);
 
-            return $this->preconditionFailed();
+            return $current->status === 'cancelled' ? $this->bookingCancelled() : $this->preconditionFailed();
         }
 
         return $this->bookingResponse($updated);
@@ -204,18 +193,25 @@ class BookingController extends Controller
     {
         $version = null;
         if ($request->headers->has('If-Match')) {
-            $tag = $request->header('If-Match');
-            if (! preg_match('/^"([1-9][0-9]{0,9})"$/D', $tag, $matches) || (int) $matches[1] > 2147483647) {
+            $version = $this->ifMatchVersion($request);
+            if ($version === false) {
                 // Resolve ownership before reporting a precondition failure.
                 abort_unless($resource->bookings()->whereKey($booking)->exists(), 404);
 
                 return $this->preconditionFailed();
             }
-            $version = $matches[1];
         }
 
         return DB::transaction(function () use ($resource, $booking, $version) {
-            $row = DB::selectOne("UPDATE bookings SET status = 'confirmed', expires_at = NULL,
+            // A deactivated resource cannot gain confirmed time, but a retry of an
+            // already-confirmed booking still succeeds below.
+            try {
+                Resource::lockActiveForWrite($resource->id);
+                $inactive = false;
+            } catch (ResourceInactiveException) {
+                $inactive = true;
+            }
+            $row = $inactive ? null : DB::selectOne("UPDATE bookings SET status = 'confirmed', expires_at = NULL,
                 lock_version = lock_version + 1, updated_at = clock_timestamp()
                 WHERE id = ? AND resource_id = ? AND status = 'held' AND expires_at > now()"
                 .($version === null ? '' : ' AND lock_version = ?').' RETURNING *',
@@ -238,9 +234,20 @@ class BookingController extends Controller
             if ($existing->status === 'confirmed') {
                 return $this->bookingResponse($existing);
             }
+            if ($existing->status === 'cancelled') {
+                return $this->bookingCancelled();
+            }
+            if ($inactive) {
+                throw new ResourceInactiveException;
+            }
 
             return $this->holdExpired();
         });
+    }
+
+    private function bookingCancelled(): JsonResponse
+    {
+        return response()->json(['message' => 'Booking has been cancelled.', 'code' => 'booking_cancelled'], 409);
     }
 
     private function holdExpired(): JsonResponse
@@ -253,27 +260,41 @@ class BookingController extends Controller
         return response()->json(['message' => 'Booking version does not match If-Match.', 'code' => 'precondition_failed'], 412);
     }
 
+    /**
+     * Soft cancel: the booking stays readable with status 'cancelled' and stops
+     * blocking time. Cancelling an already-cancelled booking succeeds unchanged.
+     * Optional If-Match is compared in the same parent-scoped UPDATE.
+     */
     public function destroy(Request $request, Resource $resource, Booking $booking)
     {
         if ($booking->resource_id !== $resource->id) {
             abort(404);
         }
 
-        $query = $resource->bookings()->whereKey($booking->id);
+        $version = null;
         if ($request->headers->has('If-Match')) {
-            $tag = $request->header('If-Match');
-            if (! preg_match('/^"([1-9][0-9]{0,9})"$/D', $tag, $matches) || (int) $matches[1] > 2147483647) {
+            $version = $this->ifMatchVersion($request);
+            if ($version === false) {
                 return $this->preconditionFailed();
             }
-            // PostgreSQL rechecks this predicate after a concurrent UPDATE commits.
-            // Never compare against the potentially stale route-bound model version.
-            if ($query->where('lock_version', $matches[1])->delete() === 0) {
-                return $this->preconditionFailed();
-            }
-        } else {
-            $query->delete();
         }
 
-        return response()->noContent();
+        return DB::transaction(function () use ($resource, $booking, $version) {
+            // PostgreSQL rechecks this predicate after a concurrent UPDATE commits.
+            // Never compare against the potentially stale route-bound model version.
+            $cancelled = DB::update("UPDATE bookings SET status = 'cancelled', cancelled_at = clock_timestamp(),
+                expires_at = NULL, lock_version = lock_version + 1, updated_at = clock_timestamp()
+                WHERE id = ? AND resource_id = ? AND status <> 'cancelled'"
+                .($version === null ? '' : ' AND lock_version = ?'),
+                $version === null ? [$booking->id, $resource->id] : [$booking->id, $resource->id, $version]);
+            if ($cancelled === 1) {
+                return response()->noContent();
+            }
+
+            $current = $resource->bookings()->whereKey($booking->id)->lockForUpdate()->first();
+            abort_if($current === null, 404);
+
+            return $current->status === 'cancelled' ? response()->noContent() : $this->preconditionFailed();
+        });
     }
 }

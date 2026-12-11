@@ -61,7 +61,7 @@ it('recovers the real constraint race after an uncommitted booking wins', functi
         if ($code !== null) {
             $response->assertJsonPath('code', $code);
         } else {
-            $stored = $this->withHeaders($headers)->getJson("/api/resources/{$resource->id}/bookings")->assertOk();
+            $stored = $this->withHeaders($headers)->getJson("/api/resources/{$resource->id}/bookings".listWindow())->assertOk();
             $response->assertExactJson($stored->json(0));
         }
         expect(Booking::where('resource_id', $resource->id)->count())->toBe(1);

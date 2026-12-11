@@ -19,6 +19,13 @@ business hours or anything else domain-specific stays in the caller.
   (`EXCLUDE USING gist (resource_id WITH =, during WITH &&)`, via
   `btree_gist`) rejects any overlapping booking for the same resource. There
   is no check-then-insert race; a conflict surfaces as `409 Conflict`.
+- **Cancelled bookings are kept, not deleted.** `DELETE` marks a booking
+  `cancelled`; the exclusion constraint is partial (`WHERE status <> 'cancelled'`),
+  so the slot frees up immediately while the row stays readable.
+- **Deactivated resources keep their history.** A deactivated resource still
+  answers every read but refuses new busy time with `409 resource_inactive`.
+  Writers take a `FOR SHARE` lock on the resource row, so deactivation can't race
+  an in-flight booking.
 - **Idempotent booking creation.** `POST .../bookings` accepts an
   `Idempotency-Key` header, backed by a partial unique index on
   `(resource_id, idempotency_key)`. A retry returns the original booking with
@@ -42,12 +49,14 @@ All routes are under `/api`. Everything except `health` and `ping` requires an
 | `GET` | `/health` | DB connectivity check (no auth) |
 | `GET` | `/ping` | Liveness, `204` (no auth) |
 | `POST` | `/resources` | Register a resource (`external_type`, `external_id` as an integer or a string such as a UUID); idempotent on the external pair |
+| `GET` | `/resources/{resource}` | Get a resource, including `active` |
+| `PATCH` | `/resources/{resource}` | Deactivate (`{"active": false}`) or reactivate a resource |
 | `GET` | `/resources/{resource}/busy?from=&to=` | Merged busy ranges in a window |
-| `GET` | `/resources/{resource}/bookings?from=&to=` | List bookings, optionally in a window |
+| `GET` | `/resources/{resource}/bookings?from=&to=` | List bookings in a required window of at most 366 days; `include_cancelled=true` adds cancelled ones |
 | `POST` | `/resources/{resource}/bookings` | Create a booking (`starts_at`, `ends_at`, optional `metadata`); `409` on overlap |
-| `DELETE` | `/resources/{resource}/bookings/{booking}` | Cancel a booking |
-| `GET` | `/resources/{resource}/blackouts` | List blackouts, optionally filtered by paired `from`/`to` instants |
-| `POST` | `/resources/{resource}/blackouts` | Add a blackout (`starts_at`, `ends_at` with explicit offsets, optional `note` up to 255 characters); at most 366 days |
+| `DELETE` | `/resources/{resource}/bookings/{booking}` | Cancel a booking (soft: stays readable, stops blocking time) |
+| `GET` | `/resources/{resource}/blackouts?from=&to=` | List blackouts in a required window of at most 366 days |
+| `POST` | `/resources/{resource}/blackouts` | Add a blackout (`starts_at`, `ends_at` with explicit offsets, optional `note` up to 255 characters, optional `Idempotency-Key`); at most 366 days |
 | `DELETE` | `/resources/{resource}/blackouts/{blackout}` | Remove a blackout |
 
 Example:

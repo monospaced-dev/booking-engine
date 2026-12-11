@@ -37,6 +37,8 @@ Route::middleware(['auth.apikey', 'throttle:api'])->group(function () {
 
     Route::post('/busy', [BusyRangesController::class, 'batch']);
     Route::post('/resources', [ResourceController::class, 'store']);
+    Route::get('/resources/{resource}', [ResourceController::class, 'show']);
+    Route::patch('/resources/{resource}', [ResourceController::class, 'update']);
     Route::get('/resources/{resource}/busy', [BusyRangesController::class, 'index']);
 
     Route::get('/resources/{resource}/blackouts', [BlackoutController::class, 'index']);

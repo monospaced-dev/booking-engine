@@ -13,7 +13,7 @@ class Booking extends Model
 
     protected $fillable = ['resource_id', 'external_type', 'external_id', 'metadata', 'id', 'starts_at', 'ends_at', 'idempotency_key'];
 
-    protected $casts = ['external_id' => 'string', 'lock_version' => 'integer', 'expires_at' => 'datetime', 'hold_seconds' => 'integer', 'metadata' => 'array', 'starts_at' => 'datetime', 'ends_at' => 'datetime'];
+    protected $casts = ['external_id' => 'string', 'lock_version' => 'integer', 'expires_at' => 'datetime', 'cancelled_at' => 'datetime', 'hold_seconds' => 'integer', 'metadata' => 'array', 'starts_at' => 'datetime', 'ends_at' => 'datetime'];
 
     protected $hidden = ['during', 'hold_seconds'];
 
@@ -25,9 +25,20 @@ class Booking extends Model
         return $attributes;
     }
 
+    /** Bookings that currently block time: confirmed, or held and not yet expired. */
     public function scopeActive($query)
     {
-        return $query->whereRaw("(status = 'confirmed' OR expires_at > now())");
+        return $query->whereRaw("(status = 'confirmed' OR (status = 'held' AND expires_at > now()))");
+    }
+
+    /**
+     * Rows an Idempotency-Key still refers to: everything except expired holds,
+     * which writers delete and whose keys may be reused. Cancelled bookings stay,
+     * so retrying the original POST replays the cancelled booking.
+     */
+    public function scopeReplayable($query)
+    {
+        return $query->whereRaw("NOT (status = 'held' AND expires_at <= now())");
     }
 
     public function resource(): BelongsTo

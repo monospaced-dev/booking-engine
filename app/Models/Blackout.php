@@ -12,7 +12,7 @@ class Blackout extends Model
 {
     use HasDuringRange, HasFactory, SerializesUtcTimestamps;
 
-    protected $fillable = ['resource_id', 'during', 'note'];
+    protected $fillable = ['resource_id', 'during', 'note', 'idempotency_key'];
 
     protected $hidden = ['during'];
 

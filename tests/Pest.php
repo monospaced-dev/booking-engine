@@ -67,6 +67,12 @@ function apiKeyHeader(?int $tenantId = null): array
     return ['X-API-Key' => $plainKey];
 }
 
+/** Query string for the required list window; covers every 2026 fixture (365 days). */
+function listWindow(string $from = '2026-01-01T00:00:00Z', string $to = '2027-01-01T00:00:00Z'): string
+{
+    return '?'.http_build_query(['from' => $from, 'to' => $to]);
+}
+
 TestResponse::macro('assertOpenApi', function (string $path, string $method) {
     OpenApi::assertResponse($this, $path, $method);
 

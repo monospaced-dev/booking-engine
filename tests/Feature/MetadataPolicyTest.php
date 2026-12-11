@@ -57,7 +57,7 @@ it('serializes empty legacy metadata as an object in every booking response with
     foreach ($responses as $response) {
         expect(json_decode($response->getContent())->metadata)->toBeInstanceOf(stdClass::class);
     }
-    expect(json_decode($this->getJson($url)->getContent())[0]->metadata)->toBeInstanceOf(stdClass::class);
+    expect(json_decode($this->getJson($url.listWindow())->getContent())[0]->metadata)->toBeInstanceOf(stdClass::class);
     expect(DB::table('bookings')->where('id', $id)->value('metadata'))->toBe('[]');
 })->with(['array' => [[]], 'object' => [(object) []]]);
 
