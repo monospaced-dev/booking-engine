@@ -282,7 +282,7 @@ paths:
         expiry may return 404 not_found instead of 410 hold_expired.
         Wrong parent or missing ID returns 404 not_found.
         Optional If-Match follows DELETE rules; stale or invalid tags return 412.
-        No hold extension is supported. Expiry uses the transaction's database clock.
+        Extend a hold with POST .../extend. Expiry uses the transaction's database clock.
         A cancelled booking returns 409 booking_cancelled. A live hold on a deactivated
         resource returns 409 resource_inactive; an already-confirmed retry still returns 200.
       parameters:
@@ -332,6 +332,76 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
+  /resources/{resource}/bookings/{booking}/extend:
+    parameters:
+      - {$ref: '#/components/parameters/ResourceId'}
+      - name: booking
+        in: path
+        required: true
+        schema: {type: integer, minimum: 1, maximum: 999999999999999999}
+    post:
+      operationId: extendBookingHold
+      summary: Extend a held booking
+      description: |
+        Moves a live hold's expires_at later by extend_seconds (60-900), measured on the
+        database clock, and increments lock_version. A hold may never last more than
+        30 minutes (1800 seconds) after it was created: a request past that returns 422
+        validation_failed on extend_seconds and changes nothing. A lapsed hold returns
+        410 hold_expired; it cannot be revived. Requires If-Match (428 missing, 412 stale).
+        Confirmed bookings return 409 booking_not_held, cancelled 409 booking_cancelled,
+        group members 409 booking_in_group, a deactivated resource 409 resource_inactive.
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: {type: string, pattern: '^"[1-9][0-9]{0,9}"$', example: '"1"'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [extend_seconds]
+              properties:
+                extend_seconds: {type: integer, minimum: 60, maximum: 900}
+      responses:
+        '200':
+          description: Extended, with the new expires_at and an incremented lock_version
+          headers:
+            ETag: {$ref: '#/components/headers/BookingETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Booking'}
+        '409':
+          description: Cancelled, not held, group member or deactivated resource; nothing changed
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/BookingCancelledError'}
+                  - {$ref: '#/components/schemas/BookingNotHeldError'}
+                  - {$ref: '#/components/schemas/BookingInGroupError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
+        '410':
+          description: The hold already lapsed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HoldExpiredError'}
+        '412':
+          description: If-Match does not match the current version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionFailedError'}
+        '428':
+          description: If-Match header required
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionRequiredError'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
         default: {$ref: '#/components/responses/Error'}
   /resources/{resource}/bookings/{booking}:
     parameters:
@@ -478,6 +548,71 @@ paths:
                 properties:
                   message: {type: string}
                   code: {type: string, enum: [precondition_failed]}
+        default: {$ref: '#/components/responses/Error'}
+  /booking-groups/{group}/extend:
+    parameters:
+      - {$ref: '#/components/parameters/GroupId'}
+    post:
+      operationId: extendBookingGroupHold
+      summary: Extend a held group
+      description: |
+        Moves every member's shared expires_at later by extend_seconds (60-900), measured on the
+        database clock, and increments lock_version. A hold may never last more than
+        30 minutes (1800 seconds) after it was created: a request past that returns 422
+        validation_failed on extend_seconds and changes nothing. A lapsed hold returns
+        410 hold_expired; it cannot be revived. Requires If-Match (428 missing, 412 stale).
+        Confirmed groups return 409 booking_not_held, cancelled 409 booking_cancelled,
+        a deactivated resource 409 resource_inactive.
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: {type: string, pattern: '^"[1-9][0-9]{0,9}"$', example: '"1"'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [extend_seconds]
+              properties:
+                extend_seconds: {type: integer, minimum: 60, maximum: 900}
+      responses:
+        '200':
+          description: Extended, with the new expires_at and an incremented lock_version
+          headers:
+            ETag: {$ref: '#/components/headers/GroupETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingGroup'}
+        '409':
+          description: Cancelled, not held, group member or deactivated resource; nothing changed
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/BookingCancelledError'}
+                  - {$ref: '#/components/schemas/BookingNotHeldError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
+        '410':
+          description: The hold already lapsed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HoldExpiredError'}
+        '412':
+          description: If-Match does not match the current version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionFailedError'}
+        '428':
+          description: If-Match header required
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionRequiredError'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
         default: {$ref: '#/components/responses/Error'}
   /bookings/search:
     post:
@@ -1130,6 +1265,13 @@ components:
       properties:
         message: {type: string}
         code: {type: string, enum: [booking_cancelled]}
+    BookingNotHeldError:
+      type: object
+      additionalProperties: false
+      required: [message, code]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [booking_not_held]}
     BookingInGroupError:
       type: object
       additionalProperties: false

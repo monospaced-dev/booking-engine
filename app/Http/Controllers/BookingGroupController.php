@@ -148,6 +148,54 @@ class BookingGroupController extends Controller
     }
 
     /**
+     * Push every held member's shared expiry later by extend_seconds (60-900),
+     * never past 30 minutes after the group was created. Requires If-Match.
+     */
+    public function extend(Request $request, BookingGroup $group): JsonResponse
+    {
+        if (! $request->headers->has('If-Match')) {
+            return response()->json(['message' => 'If-Match is required.', 'code' => 'precondition_required'], 428);
+        }
+        $seconds = (int) $request->validate(['extend_seconds' => ['required', 'integer', 'between:60,900']])['extend_seconds'];
+        $version = $this->ifMatchVersion($request);
+        if ($version === false) {
+            return $this->preconditionFailed();
+        }
+
+        return DB::transaction(function () use ($group, $seconds, $version) {
+            $locked = BookingGroup::whereKey($group->id)->lockForUpdate()->firstOrFail();
+            $members = $locked->members()->lockForUpdate()->get();
+            if ($members->isNotEmpty() && $members->first()->status === 'cancelled') {
+                throw new HttpResponseException(response()->json(['message' => 'Booking group has been cancelled.', 'code' => 'booking_cancelled'], 409));
+            }
+            if ((string) $locked->lock_version !== $version) {
+                return $this->preconditionFailed();
+            }
+            if ($members->isNotEmpty() && $members->first()->status === 'confirmed') {
+                return response()->json(['message' => 'Only a held booking group can be extended.', 'code' => 'booking_not_held'], 409);
+            }
+            $this->assertChangeable($locked, $members);
+            foreach ($members->pluck('resource_id')->unique()->sort() as $resourceId) {
+                Resource::lockActiveForWrite($resourceId);
+            }
+
+            $extended = DB::update("UPDATE bookings SET expires_at = expires_at + (?::integer * interval '1 second'),
+                    lock_version = lock_version + 1, updated_at = clock_timestamp()
+                WHERE group_id = ? AND status = 'held' AND expires_at > now()
+                  AND date_trunc('second', expires_at + (?::integer * interval '1 second')) <= created_at + (?::integer * interval '1 second')",
+                [$seconds, $locked->id, $seconds, Booking::MAX_HOLD_LIFETIME_SECONDS]);
+            if ($extended !== $members->count()) {
+                // Members share one expiry and creation time, so a partial count
+                // can only mean the cap; roll the partial update back.
+                throw ValidationException::withMessages(['extend_seconds' => 'A hold may not last more than 30 minutes in total.']);
+            }
+            DB::update('UPDATE booking_groups SET lock_version = lock_version + 1, updated_at = clock_timestamp() WHERE id = ?', [$locked->id]);
+
+            return $this->groupResponse($locked->refresh());
+        });
+    }
+
+    /**
      * Soft-cancel every member; the slots free immediately. Cancelling a
      * cancelled or expired group succeeds unchanged. Optional If-Match.
      */

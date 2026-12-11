@@ -37,12 +37,14 @@ Route::middleware(['auth.apikey', 'throttle:api'])->group(function () {
     Route::delete('/resources/{resource}/bookings/{booking}', [BookingController::class, 'destroy']);
 
     Route::post('/resources/{resource}/bookings/{booking}/confirm', [BookingController::class, 'confirm']);
+    Route::post('/resources/{resource}/bookings/{booking}/extend', [BookingController::class, 'extend']);
 
     Route::post('/booking-groups', [BookingGroupController::class, 'store']);
     Route::get('/booking-groups/{group}', [BookingGroupController::class, 'show']);
     Route::patch('/booking-groups/{group}', [BookingGroupController::class, 'update']);
     Route::delete('/booking-groups/{group}', [BookingGroupController::class, 'destroy']);
     Route::post('/booking-groups/{group}/confirm', [BookingGroupController::class, 'confirm']);
+    Route::post('/booking-groups/{group}/extend', [BookingGroupController::class, 'extend']);
 
     Route::post('/bookings/search', BookingSearchController::class);
     Route::post('/busy', [BusyRangesController::class, 'batch']);

@@ -109,6 +109,7 @@ it('validates 401 on every protected operation', function (string $method, strin
     ['delete', '/resources/{resource}/blackouts/{blackout}'],
     ['post', '/booking-groups'], ['get', '/booking-groups/{group}'], ['patch', '/booking-groups/{group}'],
     ['delete', '/booking-groups/{group}'], ['post', '/booking-groups/{group}/confirm'], ['post', '/bookings/search'],
+    ['post', '/booking-groups/{group}/extend'], ['post', '/resources/{resource}/bookings/{booking}/extend'],
 ]);
 
 it('validates missing-resource 404 on every resource-bound operation', function (string $method, string $operation) {

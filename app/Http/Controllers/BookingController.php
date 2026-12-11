@@ -16,6 +16,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class BookingController extends Controller
 {
@@ -252,6 +253,55 @@ class BookingController extends Controller
     }
 
     /** Group members change only through their group, so it can't drift apart. */
+    /**
+     * Push a live hold's expiry later by extend_seconds (60-900), never past
+     * 30 minutes after the hold was created. Requires If-Match. Every check and
+     * the UPDATE run under the row lock, on the database clock.
+     */
+    public function extend(Request $request, Resource $resource, string $booking): JsonResponse
+    {
+        return DB::transaction(function () use ($request, $resource, $booking) {
+            $row = DB::selectOne('SELECT *, expires_at <= now() AS lapsed FROM bookings WHERE id = ? AND resource_id = ? FOR UPDATE',
+                [$booking, $resource->id]);
+            if ($row === null) {
+                $expired = DB::table('expired_booking_holds')->where('booking_id', $booking)->where('resource_id', $resource->id)->exists();
+                abort_unless($expired, 404);
+
+                return $this->holdExpired();
+            }
+            if ($row->group_id !== null) {
+                return $this->bookingInGroup();
+            }
+            if (! $request->headers->has('If-Match')) {
+                return response()->json(['message' => 'If-Match is required.', 'code' => 'precondition_required'], 428);
+            }
+            $seconds = (int) $request->validate(['extend_seconds' => ['required', 'integer', 'between:60,900']])['extend_seconds'];
+            if ($row->status === 'cancelled') {
+                return $this->bookingCancelled();
+            }
+            if ($this->ifMatchVersion($request) !== (string) $row->lock_version) {
+                return $this->preconditionFailed();
+            }
+            if ($row->status !== 'held') {
+                return response()->json(['message' => 'Only a held booking can be extended.', 'code' => 'booking_not_held'], 409);
+            }
+            if ($row->lapsed) {
+                return $this->holdExpired();
+            }
+            Resource::lockActiveForWrite($resource->id);
+
+            $updated = DB::selectOne("UPDATE bookings SET expires_at = expires_at + (?::integer * interval '1 second'),
+                    lock_version = lock_version + 1, updated_at = clock_timestamp()
+                WHERE id = ? AND date_trunc('second', expires_at + (?::integer * interval '1 second')) <= created_at + (?::integer * interval '1 second')
+                RETURNING *", [$seconds, $row->id, $seconds, Booking::MAX_HOLD_LIFETIME_SECONDS]);
+            if ($updated === null) {
+                throw ValidationException::withMessages(['extend_seconds' => 'A hold may not last more than 30 minutes in total.']);
+            }
+
+            return $this->bookingResponse((new Booking)->newFromBuilder((array) $updated));
+        });
+    }
+
     private function bookingInGroup(): JsonResponse
     {
         return response()->json([

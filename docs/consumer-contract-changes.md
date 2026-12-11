@@ -508,3 +508,18 @@ Implemented on `feat/booking-search`. Additive. Contract source: [openapi.yaml](
 | Surface | Contract |
 | --- | --- |
 | POST `/bookings/search` | `{resource_ids, from, to, include_cancelled?}`. 1-100 integer IDs, deduplicated in request order; required window with explicit offsets, at most 366 days. Returns `{"bookings": {"<id>": [Booking, ...]}}` with one key per distinct resource in request order, empty lists included. Each list matches GET `/resources/{resource}/bookings` for the same window: overlapping, unclipped, ordered by start then id, expired holds never listed, cancelled ones only with `include_cancelled: true`. Any unknown or foreign ID: 422 `validation_failed` naming them in `errors.resource_ids`, with no partial result. One query; counts as one request against the rate limit. |
+
+
+## Hold extension
+
+Implemented on `feat/hold-extend`. Additive. Contract source: [openapi.yaml](openapi.yaml).
+
+| Surface | Contract |
+| --- | --- |
+| POST `/resources/{resource}/bookings/{booking}/extend` | Body `{"extend_seconds": 60-900}`, `If-Match` required (428 missing, 412 stale). Moves `expires_at` later on the database clock and increments `lock_version`; 200 with the booking and its new `ETag`. |
+| POST `/booking-groups/{group}/extend` | The same for every member of a held group at once; 200 with the group and its new `ETag`. |
+| Lifetime cap | A hold may never last more than 30 minutes (1800 seconds) after it was created. An extension past that returns 422 `validation_failed` on `extend_seconds` and changes nothing. It is never shortened to fit. |
+| Errors | Lapsed hold: 410 `hold_expired`, including after cleanup removed it. A hold cannot be revived. Confirmed: 409 `booking_not_held`. Cancelled: 409 `booking_cancelled`. Group member through the single endpoint: 409 `booking_in_group`. Deactivated resource: 409 `resource_inactive`. |
+| Idempotent replay of the original POST | Unchanged: compares the original `hold_seconds` and never renews or reflects an extension's expiry change. |
+
+No migration.
