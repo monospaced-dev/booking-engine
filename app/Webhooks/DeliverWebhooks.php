@@ -4,6 +4,8 @@ namespace App\Webhooks;
 
 use App\Models\WebhookEndpoint;
 use Carbon\Carbon;
+use GuzzleHttp\Exception\ResponseException;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
@@ -69,35 +71,84 @@ class DeliverWebhooks
                 throw new UnsafeWebhookUrl('The curl extension is required to pin the checked address.');
             }
             $timestamp = time();
-            $address = str_contains($target['address'], ':') ? '['.$target['address'].']' : $target['address'];
-            $response = Http::withOptions([
-                'allow_redirects' => false,
-                'connect_timeout' => config('webhooks.connect_timeout'),
-                'timeout' => config('webhooks.timeout'),
-                // Don't download the receiver's reply: only its status matters.
-                'stream' => true,
-                // Connect to the address that just passed the check, not to a
-                // fresh DNS answer that could now point somewhere private.
-                'curl' => [CURLOPT_RESOLVE => ["{$target['host']}:{$target['port']}:{$address}"]],
-            ])->withHeaders([
+            $response = Http::withOptions(self::requestOptions($target))->withHeaders([
                 'User-Agent' => 'booking-engine-webhooks/1',
                 Signature::HEADER => Signature::header($endpoint->secret, $timestamp, $body),
                 'Booking-Engine-Event-Id' => $event->uuid,
                 'Booking-Engine-Event-Type' => $event->type,
             ])->withBody($body, 'application/json')->post($endpoint->url);
 
-            $status = $response->status();
-            if ($status >= 200 && $status < 300) {
-                DB::update("UPDATE webhook_deliveries SET status = 'delivered', delivered_at = clock_timestamp(),
-                    next_attempt_at = NULL, last_status_code = ?, last_error = NULL WHERE id = ?", [$status, $delivery->id]);
+            $this->settle($delivery, $response->status());
+        } catch (Throwable $e) {
+            // A reply cut off at MAX_REPLY_BYTES still carries its status.
+            $status = self::statusFrom($e);
+            if ($status !== null) {
+                $this->settle($delivery, $status);
 
                 return;
             }
-            $this->failed($delivery, $status, $status >= 300 && $status < 400
-                ? "Got a {$status} redirect; webhooks don't follow redirects." : "Got HTTP {$status}.");
-        } catch (Throwable $e) {
             $this->failed($delivery, null, $e instanceof UnsafeWebhookUrl ? 'Blocked: '.$e->getMessage() : $this->describe($e));
         }
+    }
+
+    /** Record the receiver's answer: 2xx delivers, anything else is retried. */
+    private function settle(object $delivery, int $status): void
+    {
+        if ($status >= 200 && $status < 300) {
+            DB::update("UPDATE webhook_deliveries SET status = 'delivered', delivered_at = clock_timestamp(),
+                next_attempt_at = NULL, last_status_code = ?, last_error = NULL WHERE id = ?", [$status, $delivery->id]);
+
+            return;
+        }
+        $this->failed($delivery, $status, $status >= 300 && $status < 400
+            ? "Got a {$status} redirect; webhooks don't follow redirects." : "Got HTTP {$status}.");
+    }
+
+    /** The HTTP status inside a failure, when the receiver did answer. */
+    private static function statusFrom(Throwable $e): ?int
+    {
+        for ($cause = $e; $cause !== null; $cause = $cause->getPrevious()) {
+            if ($cause instanceof ResponseException) {
+                return $cause->getResponse()->getStatusCode();
+            }
+            if ($cause instanceof RequestException) {
+                return $cause->response->status();
+            }
+        }
+
+        return null;
+    }
+
+    /** Largest reply body read from a receiver; only its status matters. */
+    public const MAX_REPLY_BYTES = 65536;
+
+    /**
+     * Guzzle options for one send to a checked target. These must keep Guzzle
+     * on its curl handler: the 'stream' option, for one, switches it to the
+     * stream handler, which can't pin the address and refuses to send. Guzzle
+     * also refuses curl's own size and progress options, hence CappedBody.
+     *
+     * @param  array{host: string, port: int, address: string}  $target
+     */
+    public static function requestOptions(array $target): array
+    {
+        $address = str_contains($target['address'], ':') ? '['.$target['address'].']' : $target['address'];
+
+        return [
+            'allow_redirects' => false,
+            'connect_timeout' => config('webhooks.connect_timeout'),
+            'timeout' => config('webhooks.timeout'),
+            // Never via a proxy: a proxy would look the name up itself and
+            // bypass the pinned address below.
+            'proxy' => '',
+            // Where the reply goes; stops accepting it past the cap.
+            'sink' => new CappedBody(self::MAX_REPLY_BYTES),
+            'curl' => [
+                // Connect to the address that just passed the check, not to a
+                // fresh DNS answer that could now point somewhere private.
+                CURLOPT_RESOLVE => ["{$target['host']}:{$target['port']}:{$address}"],
+            ],
+        ];
     }
 
     /** Schedule the next attempt, or mark failed once the attempts run out. */

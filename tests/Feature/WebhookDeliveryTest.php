@@ -1,7 +1,12 @@
 <?php
 
 use App\Models\Resource;
+use App\Webhooks\CappedBody;
 use App\Webhooks\DeliverWebhooks;
+use GuzzleHttp\Client;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\ResponseException;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
@@ -163,4 +168,30 @@ it('runs one round of the worker from the command line', function () {
 
     expect(Artisan::call('webhooks:work', ['--once' => true]))->toBe(0)
         ->and(delivery()->status)->toBe('delivered');
+});
+
+it('sends through curl so the checked address stays pinned', function () {
+    // Http::fake skips Guzzle's handlers, so this goes through the real one:
+    // port 1 on this machine refuses at once. A refused connection proves curl
+    // was used; the stream handler would refuse the options before connecting.
+    $options = DeliverWebhooks::requestOptions(['host' => 'hooks.example.com', 'port' => 1, 'address' => '127.0.0.1']);
+
+    expect(fn () => (new Client)->post('https://hooks.example.com:1/', $options))
+        ->toThrow(ConnectException::class, 'cURL error');
+});
+
+it('caps how much of a reply it will read', function () {
+    $body = new CappedBody(10);
+
+    expect($body->write('12345'))->toBe(5)
+        ->and($body->write('678901'))->toBe(0)
+        ->and((string) $body)->toBe('12345');
+});
+
+it('counts a 2xx whose long reply was cut off as delivered', function () {
+    Http::fake(fn () => throw new ConnectionException('Unable to write to stream', 0, new ResponseException(
+        'Unable to write to stream', new GuzzleHttp\Psr7\Request('POST', 'https://hooks.example.com/'), new Response(200))));
+    app(DeliverWebhooks::class)->runOnce();
+
+    expect(delivery())->status->toBe('delivered')->last_status_code->toBe(200);
 });
