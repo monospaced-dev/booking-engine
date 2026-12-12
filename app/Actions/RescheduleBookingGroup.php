@@ -8,6 +8,7 @@ use App\Helpers\BookingRange;
 use App\Models\Booking;
 use App\Models\BookingGroup;
 use App\Models\Resource;
+use App\Webhooks\WebhookOutbox;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
@@ -54,6 +55,8 @@ class RescheduleBookingGroup
                     ]);
                 }
                 DB::update('UPDATE booking_groups SET lock_version = lock_version + 1, updated_at = clock_timestamp() WHERE id = ?', [$group->id]);
+                $group->refresh();
+                WebhookOutbox::record($group->tenant_id, 'booking_group.rescheduled', ['booking_group' => WebhookOutbox::group($group)]);
             });
         } catch (QueryException $e) {
             if ($e->getCode() === '23P01') {

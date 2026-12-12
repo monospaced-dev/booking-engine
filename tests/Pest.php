@@ -2,7 +2,10 @@
 
 use App\Models\ApiKey;
 use App\Models\Tenant;
+use App\Webhooks\HostResolver;
+use App\Webhooks\WebhookOutbox;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\OpenApi;
 use Tests\TestCase;
@@ -80,3 +83,35 @@ TestResponse::macro('assertOpenApi', function (string $path, string $method) {
 });
 
 pest()->extend(TestCase::class)->in('Integration');
+
+/**
+ * Answer DNS lookups from a fixed table, so webhook URL checks never touch the
+ * network. Unlisted names don't resolve.
+ *
+ * @param  array<string, list<string>>  $hosts
+ */
+function fakeDns(array $hosts = ['hooks.example.com' => ['93.184.216.34']]): void
+{
+    app()->instance(HostResolver::class, new class($hosts) extends HostResolver
+    {
+        public function __construct(private array $hosts) {}
+
+        public function resolve(string $host): array
+        {
+            return $this->hosts[$host] ?? [];
+        }
+    });
+}
+
+/** Register a webhook for the current headers' tenant; returns the create response body (with the secret). */
+function registerWebhook(array $events = WebhookOutbox::EVENTS, string $url = 'https://hooks.example.com/booking-engine', array $headers = []): array
+{
+    return test()->postJson('/api/webhooks', ['url' => $url, 'events' => $events], $headers)->assertCreated()->json();
+}
+
+/** Recorded webhook events, oldest first, as [type, data]. */
+function webhookEvents(): array
+{
+    return DB::table('webhook_events')->orderBy('id')->get()
+        ->map(fn ($e) => ['type' => $e->type, 'data' => json_decode($e->payload, true)])->all();
+}

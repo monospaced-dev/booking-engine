@@ -7,6 +7,7 @@ use App\Exceptions\ResourceInactiveException;
 use App\Helpers\BookingRange;
 use App\Models\Booking;
 use App\Models\Resource;
+use App\Webhooks\WebhookOutbox;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -36,7 +37,7 @@ class CreateBooking
                 Resource::lockActiveForWrite($resourceId);
                 ExpireBookingHolds::handle($resourceId);
 
-                return DB::selectOne(
+                $row = DB::selectOne(
                     'INSERT INTO bookings (resource_id, external_type, external_id, during, metadata, idempotency_key, status, expires_at, hold_seconds, created_at, updated_at)
                  VALUES (?, ?, ?, ?::tstzrange, ?, ?, ?, now() + (?::integer * interval \'1 second\'), ?, now(), now())
                  RETURNING *',
@@ -52,6 +53,10 @@ class CreateBooking
                         $holdSeconds,
                     ]
                 );
+                WebhookOutbox::forResource($resourceId, 'booking.created',
+                    ['booking' => WebhookOutbox::booking((new Booking)->newFromBuilder((array) $row))]);
+
+                return $row;
             });
         } catch (QueryException $e) {
             // SQLSTATE 23P01 = exclusion_violation

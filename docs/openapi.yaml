@@ -1208,6 +1208,185 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         default: {$ref: '#/components/responses/Error'}
+  /webhooks:
+    get:
+      operationId: listWebhooks
+      summary: List this tenant's webhooks
+      description: Oldest first. The signing secret is never included.
+      responses:
+        '200':
+          description: Every webhook the tenant registered
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [webhooks]
+                properties:
+                  webhooks:
+                    type: array
+                    maxItems: 10
+                    items: {$ref: '#/components/schemas/Webhook'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createWebhook
+      summary: Register a URL to receive booking events
+      description: |
+        The engine POSTs a signed JSON event to the URL whenever a subscribed event
+        happens to one of this tenant's bookings or booking groups. The URL must be
+        https on port 443 with a hostname (not an IP address) whose every address is
+        on the public internet; names and addresses on private networks are refused
+        with 422, and the check is repeated before each delivery. At most 10 webhooks
+        per tenant. The response is the only time the signing secret is shown.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url, events]
+              properties:
+                url: {type: string, maxLength: 2048, example: 'https://salon.example.com/hooks/booking-engine'}
+                events:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items: {$ref: '#/components/schemas/WebhookEventType'}
+                description: {type: string, nullable: true, maxLength: 255}
+      responses:
+        '201':
+          description: Registered; includes the signing secret, shown only now
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WebhookWithSecret'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
+  /webhooks/{webhook}:
+    parameters:
+      - $ref: '#/components/parameters/WebhookId'
+    get:
+      operationId: getWebhook
+      summary: Read one webhook
+      responses:
+        '200':
+          description: The webhook, without its secret
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Webhook'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: updateWebhook
+      summary: Change a webhook's URL, events or description, or switch it off and on
+      description: |
+        Send any of the fields. active false stops new events being recorded for the
+        webhook and pauses its pending deliveries; active true resumes them. A new URL
+        passes the same checks as at registration.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                url: {type: string, maxLength: 2048}
+                events:
+                  type: array
+                  minItems: 1
+                  uniqueItems: true
+                  items: {$ref: '#/components/schemas/WebhookEventType'}
+                description: {type: string, nullable: true, maxLength: 255}
+                active: {type: boolean}
+      responses:
+        '200':
+          description: The updated webhook
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Webhook'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: deleteWebhook
+      summary: Remove a webhook, its delivery history and any undelivered events
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
+  /webhooks/{webhook}/test:
+    parameters:
+      - $ref: '#/components/parameters/WebhookId'
+    post:
+      operationId: testWebhook
+      summary: Send a webhook.test event to this webhook only
+      description: |
+        Queues one event of type webhook.test, with data {"webhook_id": id}, for this
+        webhook whatever it subscribes to. The worker sends it within seconds; check
+        the result under deliveries. A switched-off webhook returns 409 webhook_disabled.
+      responses:
+        '202':
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [event_id]
+                properties:
+                  event_id: {type: string, format: uuid}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: The webhook is switched off (webhook_disabled)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, code]
+                properties:
+                  message: {type: string}
+                  code: {type: string, enum: [webhook_disabled]}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
+  /webhooks/{webhook}/deliveries:
+    parameters:
+      - $ref: '#/components/parameters/WebhookId'
+    get:
+      operationId: listWebhookDeliveries
+      summary: The 50 most recent deliveries to this webhook, newest first
+      description: |
+        For troubleshooting a receiver. A delivery is pending until the receiver answers
+        with a 2xx status (delivered), or until its seventh attempt fails (failed).
+        Retries wait 1 minute, 5 minutes, 30 minutes, 2, 6 and 12 hours. Redirects are
+        not followed. Events are kept for 7 days.
+      responses:
+        '200':
+          description: Recent deliveries
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [deliveries]
+                properties:
+                  deliveries:
+                    type: array
+                    maxItems: 50
+                    items: {$ref: '#/components/schemas/WebhookDelivery'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
 components:
   headers:
     GroupETag:
@@ -1224,6 +1403,11 @@ components:
       in: header
       name: X-API-Key
   parameters:
+    WebhookId:
+      name: webhook
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1, maximum: 999999999999999999}
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -1549,3 +1733,69 @@ components:
         idempotency_key: {type: string, nullable: true}
         created_at: {$ref: '#/components/schemas/UtcTimestamp'}
         updated_at: {$ref: '#/components/schemas/UtcTimestamp'}
+    WebhookEventType:
+      type: string
+      enum: [booking.created, booking.confirmed, booking.rescheduled, booking.cancelled, booking.hold_expired,
+        booking_group.created, booking_group.confirmed, booking_group.rescheduled, booking_group.cancelled,
+        booking_group.hold_expired]
+    Webhook:
+      type: object
+      additionalProperties: false
+      required: [id, url, events, description, active, created_at, updated_at]
+      properties:
+        id: {type: integer}
+        url: {type: string}
+        events:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/WebhookEventType'}
+        description: {type: string, nullable: true}
+        active: {type: boolean}
+        created_at: {$ref: '#/components/schemas/UtcTimestamp'}
+        updated_at: {$ref: '#/components/schemas/UtcTimestamp'}
+    WebhookWithSecret:
+      type: object
+      additionalProperties: false
+      required: [id, url, events, description, active, created_at, updated_at, secret]
+      properties:
+        id: {type: integer}
+        url: {type: string}
+        events:
+          type: array
+          items: {$ref: '#/components/schemas/WebhookEventType'}
+        description: {type: string, nullable: true}
+        active: {type: boolean}
+        created_at: {$ref: '#/components/schemas/UtcTimestamp'}
+        updated_at: {$ref: '#/components/schemas/UtcTimestamp'}
+        secret:
+          type: string
+          pattern: '^whsec_[0-9a-f]{48}$'
+          description: |
+            Signing secret, shown only in this response. Each delivery carries
+            Booking-Engine-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>" under this secret>.
+    WebhookDelivery:
+      type: object
+      additionalProperties: false
+      required: [id, event_id, event_type, status, attempts, next_attempt_at, last_attempt_at, last_status_code, last_error, delivered_at, created_at]
+      properties:
+        id: {type: integer}
+        event_id:
+          type: string
+          format: uuid
+          description: The event's id; the same in every retry, so receivers can ignore repeats.
+        event_type:
+          type: string
+          description: A WebhookEventType, or webhook.test.
+        status: {type: string, enum: [pending, delivered, failed]}
+        attempts: {type: integer, minimum: 0, maximum: 7}
+        next_attempt_at: {$ref: '#/components/schemas/NullableUtcTimestamp'}
+        last_attempt_at: {$ref: '#/components/schemas/NullableUtcTimestamp'}
+        last_status_code: {type: integer, nullable: true}
+        last_error: {type: string, nullable: true}
+        delivered_at: {$ref: '#/components/schemas/NullableUtcTimestamp'}
+        created_at: {$ref: '#/components/schemas/UtcTimestamp'}
+    NullableUtcTimestamp:
+      type: string
+      nullable: true
+      format: date-time
+      pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$'

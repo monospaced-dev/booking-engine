@@ -68,6 +68,13 @@ All routes are under `/api`. Everything except `health` and `ping` requires an
 | `POST` | `/resources/{resource}/blackouts` | Add a blackout (`starts_at`, `ends_at` with explicit offsets, optional `note` up to 255 characters, optional `Idempotency-Key`); at most 366 days |
 | `POST` | `/blackouts/bulk` | Up to 500 blackouts across resources in one call, all or nothing; re-sending existing keys is safe |
 | `DELETE` | `/resources/{resource}/blackouts/{blackout}` | Remove a blackout |
+| `GET` | `/webhooks` | List your webhooks |
+| `POST` | `/webhooks` | Register a URL for booking events (`url`, `events`); the signing secret is returned only here |
+| `GET` | `/webhooks/{webhook}` | Get one webhook |
+| `PATCH` | `/webhooks/{webhook}` | Change `url`, `events`, `description`, or switch it off and on with `active` |
+| `DELETE` | `/webhooks/{webhook}` | Remove a webhook and its delivery history |
+| `POST` | `/webhooks/{webhook}/test` | Send a `webhook.test` event to that webhook |
+| `GET` | `/webhooks/{webhook}/deliveries` | The 50 latest deliveries, for troubleshooting |
 
 Example:
 
@@ -182,6 +189,19 @@ It runs on a self-hosted arm64 k3s cluster, managed by Argo CD from
 [homelab-platform](https://github.com/monospaced-dev/homelab-platform).
 Images are deployed by digest. Kyverno admits only images signed by this
 workflow, and the namespace is locked down with default-deny NetworkPolicies.
+
+### Webhooks
+
+Booking changes are pushed to registered URLs as signed JSON events
+(`booking.created`, `.confirmed`, `.rescheduled`, `.cancelled`, `.hold_expired`,
+and the same five for `booking_group`). Each change writes its event in the same
+transaction (an outbox), and a separate worker, `php artisan webhooks:work`, sends
+them with retries over about 21 hours. The worker also expires lapsed holds on
+time, so `hold_expired` arrives without waiting for the next write. Webhook URLs
+must be public https hostnames; private and cluster addresses are refused when
+saved and again before each send (SSRF protection), and the worker pod's egress
+NetworkPolicy blocks private ranges as a backstop. For local development,
+`WEBHOOKS_ALLOW_PRIVATE_URLS=true` allows `http://localhost` receivers.
 
 ## Operability
 

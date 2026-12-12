@@ -7,6 +7,7 @@ use App\Exceptions\ResourceInactiveException;
 use App\Helpers\BookingRange;
 use App\Models\Booking;
 use App\Models\Resource;
+use App\Webhooks\WebhookOutbox;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -28,12 +29,18 @@ class RescheduleBooking
                 Resource::lockActiveForWrite($resourceId);
                 ExpireBookingHolds::handle($resourceId);
 
-                return DB::selectOne(
+                $row = DB::selectOne(
                     'UPDATE bookings SET during = ?::tstzrange, updated_at = clock_timestamp(), lock_version = lock_version + 1
                  WHERE id = ? AND resource_id = ? AND lock_version = ? AND status <> \'cancelled\'
                  RETURNING *',
                     [BookingRange::literal($startsAt, $endsAt), $bookingId, $resourceId, $version],
                 );
+                if ($row !== null) {
+                    WebhookOutbox::forResource($resourceId, 'booking.rescheduled',
+                        ['booking' => WebhookOutbox::booking((new Booking)->newFromBuilder((array) $row))]);
+                }
+
+                return $row;
             });
         } catch (QueryException $e) {
             if ($e->getCode() === '23P01') {
