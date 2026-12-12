@@ -11,6 +11,7 @@ use App\Models\Resource;
 use App\Rules\BookingDuration;
 use App\Rules\ExplicitDatetimeOffset;
 use App\Rules\FlatMetadata;
+use App\Webhooks\WebhookOutbox;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
@@ -224,7 +225,10 @@ class BookingController extends Controller
                 .($version === null ? '' : ' AND lock_version = ?').' RETURNING *',
                 $version === null ? [$booking, $resource->id] : [$booking, $resource->id, $version]);
             if ($row !== null) {
-                return $this->bookingResponse((new Booking)->newFromBuilder((array) $row));
+                $confirmed = (new Booking)->newFromBuilder((array) $row);
+                WebhookOutbox::record($resource->tenant_id, 'booking.confirmed', ['booking' => WebhookOutbox::booking($confirmed)]);
+
+                return $this->bookingResponse($confirmed);
             }
             // Lock fallback reads so concurrent deletes/updates cannot make an
             // already-confirmed success return a stale object or ETag.
@@ -350,12 +354,15 @@ class BookingController extends Controller
         return DB::transaction(function () use ($resource, $booking, $version) {
             // PostgreSQL rechecks this predicate after a concurrent UPDATE commits.
             // Never compare against the potentially stale route-bound model version.
-            $cancelled = DB::update("UPDATE bookings SET status = 'cancelled', cancelled_at = clock_timestamp(),
+            $cancelled = DB::selectOne("UPDATE bookings SET status = 'cancelled', cancelled_at = clock_timestamp(),
                 expires_at = NULL, lock_version = lock_version + 1, updated_at = clock_timestamp()
                 WHERE id = ? AND resource_id = ? AND status <> 'cancelled'"
-                .($version === null ? '' : ' AND lock_version = ?'),
+                .($version === null ? '' : ' AND lock_version = ?').' RETURNING *',
                 $version === null ? [$booking->id, $resource->id] : [$booking->id, $resource->id, $version]);
-            if ($cancelled === 1) {
+            if ($cancelled !== null) {
+                WebhookOutbox::record($resource->tenant_id, 'booking.cancelled',
+                    ['booking' => WebhookOutbox::booking((new Booking)->newFromBuilder((array) $cancelled))]);
+
                 return response()->noContent();
             }
 

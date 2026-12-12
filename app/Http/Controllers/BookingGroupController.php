@@ -10,6 +10,7 @@ use App\Models\Resource;
 use App\Rules\BookingDuration;
 use App\Rules\ExplicitDatetimeOffset;
 use App\Rules\FlatMetadata;
+use App\Webhooks\WebhookOutbox;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -142,8 +143,10 @@ class BookingGroupController extends Controller
                 throw new HttpResponseException($this->holdExpired());
             }
             DB::update('UPDATE booking_groups SET lock_version = lock_version + 1, updated_at = clock_timestamp() WHERE id = ?', [$locked->id]);
+            $locked->refresh();
+            WebhookOutbox::record($locked->tenant_id, 'booking_group.confirmed', ['booking_group' => WebhookOutbox::group($locked)]);
 
-            return $this->groupResponse($locked->refresh());
+            return $this->groupResponse($locked);
         });
     }
 
@@ -219,6 +222,8 @@ class BookingGroupController extends Controller
                 lock_version = lock_version + 1, updated_at = clock_timestamp()
                 WHERE group_id = ? AND status <> 'cancelled'", [$locked->id]);
             DB::update('UPDATE booking_groups SET lock_version = lock_version + 1, updated_at = clock_timestamp() WHERE id = ?', [$locked->id]);
+            $locked->refresh();
+            WebhookOutbox::record($locked->tenant_id, 'booking_group.cancelled', ['booking_group' => WebhookOutbox::group($locked)]);
 
             return response()->noContent();
         });

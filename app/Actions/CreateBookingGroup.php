@@ -7,6 +7,7 @@ use App\Exceptions\ResourceInactiveException;
 use App\Helpers\BookingRange;
 use App\Models\BookingGroup;
 use App\Models\Resource;
+use App\Webhooks\WebhookOutbox;
 use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -62,7 +63,10 @@ class CreateBookingGroup
                     ]);
                 }
 
-                return $group->refresh();
+                $group->refresh();
+                WebhookOutbox::record($tenantId, 'booking_group.created', ['booking_group' => WebhookOutbox::group($group)]);
+
+                return $group;
             });
         } catch (QueryException $e) {
             // 23P01: some member overlaps a live booking. Everything rolled back;
@@ -84,7 +88,9 @@ class CreateBookingGroup
         if ($old === null || ! $old->isExpired()) {
             return;
         }
-        DB::delete("DELETE FROM bookings WHERE group_id = ? AND status = 'held' AND expires_at <= now()", [$old->id]);
+        // Announced like any lapsed hold, so the old group's hold_expired event is not lost.
+        ExpireBookingHolds::announce(DB::select("DELETE FROM bookings WHERE group_id = ? AND status = 'held' AND expires_at <= now()
+            RETURNING *", [$old->id]));
         $old->delete();
     }
 }

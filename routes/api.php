@@ -8,6 +8,7 @@ use App\Http\Controllers\BookingLookupController;
 use App\Http\Controllers\BookingSearchController;
 use App\Http\Controllers\BusyRangesController;
 use App\Http\Controllers\ResourceController;
+use App\Http\Controllers\WebhookController;
 use Illuminate\Support\Facades\Route;
 
 // Unauthenticated on purpose: k8s probes and external uptime monitors (Uptime
@@ -30,6 +31,7 @@ Route::pattern('resource', '[1-9][0-9]{0,17}');
 Route::pattern('blackout', '[1-9][0-9]{0,17}');
 Route::pattern('booking', '[1-9][0-9]{0,17}');
 Route::pattern('group', '[1-9][0-9]{0,17}');
+Route::pattern('webhook', '[1-9][0-9]{0,17}');
 
 Route::middleware(['auth.apikey', 'throttle:api'])->group(function () {
     Route::post('/resources/{resource}/bookings', [BookingController::class, 'store']);
@@ -60,5 +62,13 @@ Route::middleware(['auth.apikey', 'throttle:api'])->group(function () {
     Route::get('/resources/{resource}/blackouts', [BlackoutController::class, 'index']);
     Route::post('/resources/{resource}/blackouts', [BlackoutController::class, 'store']);
     Route::delete('/resources/{resource}/blackouts/{blackout}', [BlackoutController::class, 'destroy']);
+
+    Route::get('/webhooks', [WebhookController::class, 'index']);
+    Route::post('/webhooks', [WebhookController::class, 'store']);
+    Route::get('/webhooks/{webhook}', [WebhookController::class, 'show']);
+    Route::patch('/webhooks/{webhook}', [WebhookController::class, 'update']);
+    Route::delete('/webhooks/{webhook}', [WebhookController::class, 'destroy']);
+    Route::post('/webhooks/{webhook}/test', [WebhookController::class, 'test']);
+    Route::get('/webhooks/{webhook}/deliveries', [WebhookController::class, 'deliveries']);
 
 });

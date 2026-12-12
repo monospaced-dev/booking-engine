@@ -556,3 +556,32 @@ Implemented on `feat/booking-lookup`. Additive. Contract source: [openapi.yaml](
 partial index on `bookings.idempotency_key`. Neither is unique or an exclusion
 index, so the insert-time check order is unchanged. Building the indexes locks
 writes to `bookings` briefly. The previous application is unaffected.
+
+## Webhooks
+
+Implemented on `feat/webhooks`. Additive. Contract source: [openapi.yaml](openapi.yaml).
+
+| Surface | Contract |
+| --- | --- |
+| POST `/webhooks` | `{"url", "events": [...], "description"?}`. 201 with the webhook and `secret` (`whsec_…`), shown only here. At most 10 per tenant. |
+| URL rules | https, port 443, a hostname rather than an IP, every resolved address public. Private, loopback, link-local, carrier-grade NAT (100.64.0.0/10), cluster and `.local`-style names: 422 on `url`. Checked again before each delivery; the connection goes to the address that passed. |
+| GET/PATCH/DELETE `/webhooks/{webhook}` | Read; change `url`, `events`, `description`, `active`; delete with history. Tenant-scoped: another tenant's id is 404. |
+| POST `/webhooks/{webhook}/test` | 202 `{"event_id"}`; queues `webhook.test` to that webhook. Switched off: 409 `webhook_disabled`. |
+| GET `/webhooks/{webhook}/deliveries` | The 50 latest deliveries: status (`pending`, `delivered`, `failed`), attempts, last status code and error. |
+| Delivery | POST, JSON body `{"id", "type", "created_at", "data"}`. Headers `Booking-Engine-Signature: t=<unix>,v1=<hex HMAC-SHA256 of "<t>.<body>">`, `Booking-Engine-Event-Id`, `Booking-Engine-Event-Type`. A 2xx answer within 5 seconds counts as delivered; redirects are not followed. Retries after 1 min, 5 min, 30 min, 2 h, 6 h, 12 h, then failed. The same event can arrive more than once: de-duplicate on `id`. Events are kept 7 days. |
+| `data` | `{"booking": {...}}` or `{"booking_group": {..., "members": [...]}}` with id, resource and external ids, status, times, `group_id` and `lock_version`. Metadata is not included. `hold_expired` events carry status `expired`. |
+
+**Consumer action:** none required. To receive events, register a webhook, verify
+the signature on each request, reply 2xx quickly, and ignore an event `id` you
+have already handled. Order is not guaranteed across retries: compare
+`lock_version` before applying an older event over newer state.
+
+**Migration:** creates `webhook_endpoints`, `webhook_events` and
+`webhook_deliveries`, and a partial index on held bookings' `expires_at`. None is
+a unique or exclusion index on `bookings`. The previous application is
+unaffected: it writes no events, and the tables stay empty until a webhook is
+registered.
+
+**Deployment:** run `php artisan webhooks:work` as its own long-running process
+(one replica is enough; more are safe). Without it, events queue up undelivered
+and holds still expire lazily on the next write, as before.
