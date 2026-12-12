@@ -56,6 +56,7 @@ All routes are under `/api`. Everything except `health` and `ping` requires an
 | `POST` | `/resources/{resource}/bookings` | Create a booking (`starts_at`, `ends_at`, optional `metadata`); `409` on overlap |
 | `POST` | `/resources/{resource}/bookings/{booking}/extend` | Extend a hold (`If-Match`, `extend_seconds` 60–900, 30-minute total cap) |
 | `DELETE` | `/resources/{resource}/bookings/{booking}` | Cancel a booking (soft: stays readable, stops blocking time) |
+| `GET` | `/bookings/lookup` | Find bookings by your own reference: an idempotency key (single or group) or a metadata key/value |
 | `POST` | `/bookings/search` | Bookings for up to 100 resources in one window, grouped by resource |
 | `POST` | `/booking-groups` | Book several resources at once (stylist + chair, back-to-back services); all or nothing, optional hold |
 | `GET` | `/booking-groups/{group}` | Get a group and its member bookings |
