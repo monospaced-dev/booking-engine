@@ -539,3 +539,20 @@ Implemented on `feat/bulk-blackouts`. Additive. Contract source: [openapi.yaml](
 breaks, a vacation) into concrete ranges over a rolling horizon, and send them
 with stable keys such as `closed-<resource>-<date>`. Re-running the job only
 creates what is new. The engine stores no recurrence rules. No migration.
+
+
+## Booking lookup
+
+Implemented on `feat/booking-lookup`. Additive. Contract source: [openapi.yaml](openapi.yaml).
+
+| Surface | Contract |
+| --- | --- |
+| GET `/bookings/lookup` | Exactly one of `idempotency_key`, or `metadata_key` with `metadata_value`; optional `resource_id`. Returns `{"bookings": [...], "has_more": bool}`: at most 100 full booking objects across the tenant's resources, newest first (`created_at`, then `id`). Cancelled bookings are included; expired holds are not. |
+| `idempotency_key` | Matches a single booking's key, and the members of a booking group created with that key. The same key on several resources returns all of them. |
+| `metadata_key` / `metadata_value` | Matches bookings whose metadata contains that pair. A numeric value matches both string and integer storage (`1001` finds `1001` and `"1001"`); leading zeros match strings only. |
+| Errors | No lookup, both kinds, or half a metadata pair: 422 `validation_failed`. Unknown or foreign `resource_id`: 422 on `resource_id`. |
+
+**Migration:** adds a GIN index (`jsonb_path_ops`) on `bookings.metadata` and a
+partial index on `bookings.idempotency_key`. Neither is unique or an exclusion
+index, so the insert-time check order is unchanged. Building the indexes locks
+writes to `bookings` briefly. The previous application is unaffected.

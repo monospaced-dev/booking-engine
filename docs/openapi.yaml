@@ -701,6 +701,51 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '429': {$ref: '#/components/responses/TooManyRequests'}
         default: {$ref: '#/components/responses/Error'}
+  /bookings/lookup:
+    get:
+      operationId: lookupBookings
+      summary: Find bookings by your own reference
+      description: |
+        For reconciling after a timeout or tracing an appointment. Send exactly one of:
+        idempotency_key, which matches a single booking's key or the key of the booking
+        group it belongs to (returning that group's members); or metadata_key plus
+        metadata_value, which matches bookings whose metadata holds that pair, the value
+        matching both string and integer forms ("1001" finds 1001). Optional resource_id
+        narrows to one of your resources (an unknown one is 422). Scoped to the key's
+        tenant. Newest first (created_at, then id), at most 100, with has_more when more
+        exist. Cancelled bookings are included; expired holds are not.
+      parameters:
+        - name: idempotency_key
+          in: query
+          schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+        - name: metadata_key
+          in: query
+          schema: {type: string, pattern: '^[A-Za-z0-9_]{1,40}$'}
+        - name: metadata_value
+          in: query
+          schema: {type: string, minLength: 1, maxLength: 500}
+        - name: resource_id
+          in: query
+          schema: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: Matching bookings, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [bookings, has_more]
+                properties:
+                  bookings:
+                    type: array
+                    maxItems: 100
+                    items: {$ref: '#/components/schemas/Booking'}
+                  has_more: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        default: {$ref: '#/components/responses/Error'}
   /bookings/search:
     post:
       operationId: searchBookings
