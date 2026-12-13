@@ -15,9 +15,9 @@ class BookingGroup extends Model
 {
     use SerializesUtcTimestamps;
 
-    protected $fillable = ['tenant_id', 'idempotency_key', 'hold_seconds'];
+    protected $fillable = ['tenant_id', 'idempotency_key', 'hold_seconds', 'series_id', 'series_occurrence'];
 
-    protected $casts = ['hold_seconds' => 'integer', 'lock_version' => 'integer'];
+    protected $casts = ['hold_seconds' => 'integer', 'lock_version' => 'integer', 'series_id' => 'integer', 'series_occurrence' => 'integer'];
 
     public function members(): HasMany
     {
@@ -45,6 +45,8 @@ class BookingGroup extends Model
             'cancelled_at' => $first?->cancelled_at === null ? null : $this->serializeDate($first->cancelled_at),
             'idempotency_key' => $this->idempotency_key,
             'lock_version' => $this->lock_version,
+            'series_id' => $this->series_id,
+            'series_occurrence' => $this->series_occurrence,
             'created_at' => $this->serializeDate($this->created_at),
             'updated_at' => $this->serializeDate($this->updated_at),
             'members' => $members->map->toArray()->all(),

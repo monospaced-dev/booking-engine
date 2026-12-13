@@ -6,6 +6,7 @@ use App\Http\Controllers\BookingController;
 use App\Http\Controllers\BookingGroupController;
 use App\Http\Controllers\BookingLookupController;
 use App\Http\Controllers\BookingSearchController;
+use App\Http\Controllers\BookingSeriesController;
 use App\Http\Controllers\BusyRangesController;
 use App\Http\Controllers\ResourceController;
 use App\Http\Controllers\WebhookController;
@@ -32,6 +33,7 @@ Route::pattern('blackout', '[1-9][0-9]{0,17}');
 Route::pattern('booking', '[1-9][0-9]{0,17}');
 Route::pattern('group', '[1-9][0-9]{0,17}');
 Route::pattern('webhook', '[1-9][0-9]{0,17}');
+Route::pattern('series', '[1-9][0-9]{0,17}');
 
 Route::middleware(['auth.apikey', 'throttle:api'])->group(function () {
     Route::post('/resources/{resource}/bookings', [BookingController::class, 'store']);
@@ -49,6 +51,10 @@ Route::middleware(['auth.apikey', 'throttle:api'])->group(function () {
     Route::delete('/booking-groups/{group}', [BookingGroupController::class, 'destroy']);
     Route::post('/booking-groups/{group}/confirm', [BookingGroupController::class, 'confirm']);
     Route::post('/booking-groups/{group}/extend', [BookingGroupController::class, 'extend']);
+
+    Route::post('/booking-series', [BookingSeriesController::class, 'store']);
+    Route::get('/booking-series/{series}', [BookingSeriesController::class, 'show']);
+    Route::delete('/booking-series/{series}', [BookingSeriesController::class, 'destroy']);
 
     Route::post('/blackouts/bulk', BlackoutBulkController::class);
     Route::get('/bookings/lookup', BookingLookupController::class);

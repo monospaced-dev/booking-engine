@@ -300,6 +300,63 @@ Rules and responses:
 
 All three accept `If-Match` with the group's ETag, and every change increases the group's `lock_version`. Members can only change through their group: rescheduling, cancelling or confirming a member as a single booking returns 409 `booking_in_group`. Reading a member as a single booking still works. A held group that expires is cleaned up as a whole, so it never ends up half-booked.
 
+## Booking series
+
+A booking series books the same appointment again and again, such as a standing appointment every other Tuesday. The engine never stores the rule: you turn "every other Tuesday at 10:00 Chicago, 12 times" into explicit times in your own timezone (so daylight-saving changes are handled where the timezone lives) and send the list. Each occurrence becomes an ordinary confirmed booking group, linked to the series.
+
+### Create: POST /booking-series
+
+```json
+{
+  "mode": "partial",
+  "metadata": {"salon_ref": "standing-42"},
+  "occurrences": [
+    {"members": [
+      {"resource_id": 42, "starts_at": "2027-01-05T10:00:00-06:00", "ends_at": "2027-01-05T11:00:00-06:00"},
+      {"resource_id": 77, "starts_at": "2027-01-05T10:00:00-06:00", "ends_at": "2027-01-05T10:30:00-06:00"}
+    ]},
+    {"members": [ /* the next visit */ ]}
+  ]
+}
+```
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `occurrences` | yes | 1–52 visits, all within 366 days. Each has `members` exactly like a booking group (1–10) |
+| `mode` | no | `partial` (default) books what fits; `all_or_nothing` books every occurrence or none |
+| `metadata` | no | Your own flat reference data for the series |
+
+Rules and responses:
+
+- Occurrences are confirmed straight away; series have no holds.
+- **201** with the series. In `partial` mode, an occurrence that clashes comes back with `"result": "conflict"` and the members that clashed, and the rest are booked: `{"occurrence": 3, "result": "conflict", "conflicts": [{"member": 0, "resource_id": 42}], "booking_group": null}`.
+- **409 `booking_conflict`** when nothing fits (`partial`) or anything clashes (`all_or_nothing`). Nothing is created, and `occurrences` lists every clashing occurrence with its members.
+- **422** if a resource isn't yours (`occurrences.N.members.M.resource_id`), or two members anywhere in the series overlap on one resource (that means the expansion is wrong).
+- **409 `resource_inactive`** if any resource is deactivated.
+- An `Idempotency-Key` works across your tenant. A retry with the same request returns **200** with the stored series, including the occurrences that clashed the first time.
+
+Tip: check `POST /busy` first to show the front desk which visits will clash before booking.
+
+### The series object
+
+```json
+{
+  "id": 7, "status": "active", "mode": "partial", "metadata": {"salon_ref": "standing-42"},
+  "idempotency_key": "standing-42", "lock_version": 1,
+  "created_at": "2026-12-12T20:30:00+00:00", "updated_at": "2026-12-12T20:30:00+00:00",
+  "occurrences": [
+    {"occurrence": 0, "result": "booked", "conflicts": [], "booking_group": { /* the group, with "series_id": 7, "series_occurrence": 0 */ }}
+  ]
+}
+```
+
+`result` is what happened when the series was created; the group's own `status` shows where the visit stands now. `status` is `cancelled` once every booked occurrence is cancelled. Fetch it with `GET /booking-series/{series}`.
+
+### Cancel and change
+
+- **Cancel from a visit on:** `DELETE /booking-series/{series}?from_occurrence=5` cancels occurrence 5 and every later one. Without `from_occurrence`, it cancels every visit that hasn't started, so past visits stay as history. Returns **204**; optional `If-Match` with the series' ETag.
+- **One visit:** reschedule or cancel it through its group (`PATCH` or `DELETE /booking-groups/{group}`). It stays in the series.
+
 ## Blackouts
 
 A blackout marks time a resource can't be booked for reasons of your own, and it shows up as busy. Blackouts are plain ranges: no recurrence, no editing. Delete one and create another to change it.
@@ -407,7 +464,7 @@ curl -s -X POST $BASE/api/webhooks -H "X-Api-Key: $API_KEY" -H "Content-Type: ap
 
 The reply includes a `secret` (`whsec_…`), shown only this once. Keep it with your app's other credentials.
 
-**Events:** `booking.created`, `.confirmed`, `.rescheduled`, `.cancelled`, `.hold_expired`, and the same five for `booking_group`. Each message is `{"id", "type", "created_at", "data"}`, where `data` holds the booking (or group with its members): ids, status, times and `lock_version`. Metadata isn't included; fetch the booking if you need it.
+**Events:** `booking.created`, `.confirmed`, `.rescheduled`, `.cancelled`, `.hold_expired`, and the same five for `booking_group`, plus `booking_series.created` and `booking_series.cancelled` (one message per series action, with each occurrence's group). Each message is `{"id", "type", "created_at", "data"}`, where `data` holds the booking (or group with its members): ids, status, times and `lock_version`. Metadata isn't included; fetch the booking if you need it.
 
 **Check every message is real.** The `Booking-Engine-Signature` header looks like `t=1797096131,v1=5d41…`. Compute HMAC-SHA256 of `<t>.<raw body>` with your secret; it must equal `v1`, and `t` should be within 5 minutes of now. Compare with a constant-time function such as `hash_equals`.
 
@@ -505,6 +562,9 @@ Later changes use the same booking: reschedule with `PATCH` and the latest ETag,
 | DELETE | `/booking-groups/{group}` | Cancel every member | 204 |
 | POST | `/booking-groups/{group}/confirm` | Confirm a held group | 200 |
 | POST | `/booking-groups/{group}/extend` | Extend a held group (If-Match required) | 200 |
+| POST | `/booking-series` | Book a series of visits, each as a confirmed group | 201 / 200 replay |
+| GET | `/booking-series/{series}` | Get a series and its occurrences | 200 |
+| DELETE | `/booking-series/{series}` | Cancel visits from a point on (`from_occurrence`) or all upcoming | 204 |
 | GET | `/resources/{resource}/blackouts?from=&to=` | List blackouts in a window | 200 |
 | POST | `/resources/{resource}/blackouts` | Create a blackout | 201 / 200 replay |
 | POST | `/blackouts/bulk` | Up to 500 blackouts across resources, all or nothing | 200 |

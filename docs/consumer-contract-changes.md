@@ -585,3 +585,24 @@ registered.
 **Deployment:** run `php artisan webhooks:work` as its own long-running process
 (one replica is enough; more are safe). Without it, events queue up undelivered
 and holds still expire lazily on the next write, as before.
+
+## Booking series
+
+Implemented on `feat/booking-series`. Additive. Contract source: [openapi.yaml](openapi.yaml).
+
+| Surface | Contract |
+| --- | --- |
+| POST `/booking-series` | `{"mode"?, "metadata"?, "occurrences": [{"members": [...]}]}`; 1–52 occurrences within 366 days, members as for groups. Each occurrence becomes a confirmed group. `partial` (default): 201 with per-occurrence `result` `booked` or `conflict`; 409 `booking_conflict` with `occurrences` when none fits. `all_or_nothing`: 409 on any conflict. Members overlapping anywhere in the series on one resource: 422. Idempotency-Key per tenant; replay returns the stored outcome. |
+| GET `/booking-series/{series}` | The series with every occurrence's result and current group. |
+| DELETE `/booking-series/{series}` | `?from_occurrence=N` cancels N and later; without it, every occurrence not yet started. 204; optional If-Match. |
+| Booking group object | Gains `series_id` and `series_occurrence` (both null outside a series). |
+| Webhooks | New `booking_series.created` and `booking_series.cancelled`; `booking_group` payloads gain `series_id` and `series_occurrence`. |
+
+**Consumer action:** clients that validate group responses against a pinned copy
+of the spec (the salon demo's contract test) must refresh it, because
+`BookingGroup` has `additionalProperties: false` and two new required fields.
+
+**Migration:** creates `booking_series`, adds nullable `series_id` and
+`series_occurrence` to `booking_groups` with a partial unique index. Nothing on
+`bookings` changes, so the overlap constraint and busy queries are untouched.
+

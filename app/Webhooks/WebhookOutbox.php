@@ -4,6 +4,7 @@ namespace App\Webhooks;
 
 use App\Models\Booking;
 use App\Models\BookingGroup;
+use App\Models\BookingSeries;
 use Carbon\Carbon;
 use DateTimeInterface;
 use Illuminate\Support\Facades\DB;
@@ -27,6 +28,8 @@ class WebhookOutbox
         'booking_group.rescheduled',
         'booking_group.cancelled',
         'booking_group.hold_expired',
+        'booking_series.created',
+        'booking_series.cancelled',
     ];
 
     /** Sent only by POST /webhooks/{id}/test, to that one endpoint. */
@@ -108,7 +111,39 @@ class WebhookOutbox
             'status' => $status,
             'expires_at' => self::time($members->first()?->expires_at),
             'lock_version' => (int) $group->lock_version,
+            'series_id' => $group->series_id === null ? null : (int) $group->series_id,
+            'series_occurrence' => $group->series_occurrence === null ? null : (int) $group->series_occurrence,
             'members' => $members->map(fn (Booking $m) => self::booking($m, $status === 'expired' ? 'expired' : null))->all(),
+        ];
+    }
+
+    /**
+     * What a series event says: the series and, per occurrence, its result and
+     * group (or null when it conflicted). Metadata is left out, as for bookings.
+     *
+     * @param  list<int>|null  $only  occurrences to include; null for all
+     */
+    public static function series(BookingSeries $series, ?array $only = null): array
+    {
+        $groups = $series->groups()->get()->keyBy('series_occurrence');
+        $occurrences = [];
+        foreach ($series->outcome as $entry) {
+            if ($only !== null && ! in_array($entry['occurrence'], $only, true)) {
+                continue;
+            }
+            $group = $groups->get($entry['occurrence']);
+            $occurrences[] = [
+                'occurrence' => $entry['occurrence'],
+                'result' => $entry['result'],
+                'booking_group' => $group === null ? null : self::group($group),
+            ];
+        }
+
+        return [
+            'id' => (int) $series->id,
+            'mode' => $series->mode,
+            'lock_version' => (int) $series->lock_version,
+            'occurrences' => $occurrences,
         ];
     }
 
