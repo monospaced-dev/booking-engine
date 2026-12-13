@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Metrics\RecordRequest;
 use App\Models\BookingGroup;
+use App\Models\BookingSeries;
 use App\Models\Resource;
 use App\Models\WebhookEndpoint;
 use Illuminate\Cache\RateLimiter;
@@ -54,6 +55,12 @@ class AppServiceProvider extends ServiceProvider
             abort_unless(is_int($tenantId), 404);
 
             return BookingGroup::where('tenant_id', $tenantId)->findOrFail($value);
+        });
+        Route::bind('series', function (string $value) {
+            $tenantId = request()->attributes->get('tenant_id');
+            abort_unless(is_int($tenantId), 404);
+
+            return BookingSeries::where('tenant_id', $tenantId)->findOrFail($value);
         });
         Route::bind('webhook', function (string $value) {
             $tenantId = request()->attributes->get('tenant_id');

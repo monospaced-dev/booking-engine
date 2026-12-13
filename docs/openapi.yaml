@@ -20,6 +20,9 @@ info:
     A booking group creates, confirms, reschedules and cancels bookings on several
     resources together; its members are ordinary bookings carrying group_id, and
     single-booking PATCH, DELETE and confirm on a member return 409 booking_in_group.
+    A booking series links confirmed booking groups created together, one per
+    occurrence (standing appointments). The engine stores no recurrence rule:
+    clients expand their own rule into explicit occurrences.
     All response timestamps use UTC seconds precision: YYYY-MM-DDTHH:mm:ss+00:00.
     Intervals are half-open [start, end). Datetime inputs require an explicit
     offset (Z or +/-HH:mm). Blackouts are stored as instant ranges with the same explicit-offset inputs.
@@ -984,6 +987,149 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
         default: {$ref: '#/components/responses/Error'}
+  /booking-series:
+    post:
+      operationId: createBookingSeries
+      summary: Book a series of occurrences, each as a confirmed booking group
+      description: |
+        The client expands its own recurrence rule (and timezone) into explicit
+        occurrences; the engine never stores the rule. Each occurrence is 1-10 members,
+        validated like a booking group, and becomes one confirmed group with series_id
+        and series_occurrence (its index in the request, from 0). At most 52 occurrences,
+        all within 366 days. No two members anywhere in the series may overlap on one
+        resource (422). Every resource must belong to the key's tenant (422 naming each
+        unknown occurrences.N.members.M.resource_id).
+        mode partial (default) books every occurrence that fits and reports the rest as
+        result conflict with the conflicting members; if none fits, 409 booking_conflict
+        and nothing is written. mode all_or_nothing returns 409 booking_conflict naming
+        every conflicting occurrence when any conflicts, and writes nothing.
+        A deactivated resource returns 409 resource_inactive.
+        Idempotency-Key is scoped to the tenant: a matching retry (mode, metadata, and
+        every member's resource, UTC-second times and metadata, in order) returns 200 with
+        the stored series, conflicts included; anything else 422 idempotency_mismatch.
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [occurrences]
+              properties:
+                mode: {type: string, enum: [partial, all_or_nothing], default: partial}
+                metadata:
+                  anyOf:
+                    - {$ref: '#/components/schemas/Metadata'}
+                    - type: array
+                      maxItems: 0
+                      items: {}
+                occurrences:
+                  type: array
+                  minItems: 1
+                  maxItems: 52
+                  items:
+                    type: object
+                    required: [members]
+                    properties:
+                      members:
+                        type: array
+                        minItems: 1
+                        maxItems: 10
+                        items:
+                          type: object
+                          required: [resource_id, starts_at, ends_at]
+                          properties:
+                            resource_id: {type: integer, minimum: 1}
+                            starts_at: {$ref: '#/components/schemas/DatetimeInput'}
+                            ends_at: {$ref: '#/components/schemas/DatetimeInput'}
+                            metadata:
+                              anyOf:
+                                - {$ref: '#/components/schemas/Metadata'}
+                                - type: array
+                                  maxItems: 0
+                                  items: {}
+      responses:
+        '201':
+          description: Series created; conflicting occurrences (partial mode) are listed with result conflict
+          headers:
+            ETag: {$ref: '#/components/headers/SeriesETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingSeries'}
+        '200':
+          description: Stored series on idempotency replay
+          headers:
+            ETag: {$ref: '#/components/headers/SeriesETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingSeries'}
+        '409':
+          description: No occurrence fits (partial), any occurrence conflicts (all_or_nothing), or a resource is deactivated
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/SeriesConflictError'}
+                  - {$ref: '#/components/schemas/ResourceInactiveError'}
+        '422': {$ref: '#/components/responses/ValidationOrIdempotencyMismatch'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        default: {$ref: '#/components/responses/Error'}
+  /booking-series/{series}:
+    parameters:
+      - {$ref: '#/components/parameters/SeriesId'}
+    get:
+      operationId: getBookingSeries
+      summary: Get a series and its occurrences
+      description: |
+        Occurrences in request order, each with its create result and, when booked,
+        its booking group as it is now (an occurrence cancelled or rescheduled on its
+        own shows that here).
+      responses:
+        '200':
+          description: Series
+          headers:
+            ETag: {$ref: '#/components/headers/SeriesETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BookingSeries'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: cancelBookingSeries
+      summary: Cancel occurrences from a point on
+      description: |
+        Soft-cancels the series' booked occurrences; their slots free immediately and they
+        stay readable. With from_occurrence, every occurrence with that index or later;
+        without it, every occurrence that has not started yet, so past visits stay as
+        history. Occurrences already cancelled are left unchanged, and when nothing changes
+        the call returns 204 without changing lock_version. Optional If-Match compares the
+        series' lock_version (412 when stale). Single occurrences are still cancelled
+        through DELETE /booking-groups/{group}. Allowed on deactivated resources.
+      parameters:
+        - name: from_occurrence
+          in: query
+          required: false
+          schema: {type: integer, minimum: 0, maximum: 51}
+        - name: If-Match
+          in: header
+          required: false
+          schema: {type: string, pattern: '^"[1-9][0-9]{0,9}"$', example: '"1"'}
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '412':
+          description: If-Match does not match; nothing cancelled
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PreconditionFailedError'}
+        '422': {$ref: '#/components/responses/ValidationFailed'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        default: {$ref: '#/components/responses/Error'}
   /booking-groups/{group}/confirm:
     parameters:
       - {$ref: '#/components/parameters/GroupId'}
@@ -1393,6 +1539,10 @@ components:
       required: true
       description: Strong quoted group lock_version, matching the group body.
       schema: {type: string, pattern: '^"[1-9][0-9]*"$', example: '"1"'}
+    SeriesETag:
+      required: true
+      description: Strong quoted series lock_version, matching the series body.
+      schema: {type: string, pattern: '^"[1-9][0-9]*"$', example: '"1"'}
     BookingETag:
       required: true
       description: Strong quoted lock_version, matching the booking body.
@@ -1415,6 +1565,11 @@ components:
       schema: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-]{1,128}$'}
     GroupId:
       name: group
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1, maximum: 999999999999999999}
+    SeriesId:
+      name: series
       in: path
       required: true
       schema: {type: integer, minimum: 1, maximum: 999999999999999999}
@@ -1694,7 +1849,7 @@ components:
     BookingGroup:
       type: object
       additionalProperties: false
-      required: [id, status, hold_seconds, expires_at, cancelled_at, idempotency_key, lock_version, created_at, updated_at, members]
+      required: [id, status, hold_seconds, expires_at, cancelled_at, idempotency_key, lock_version, series_id, series_occurrence, created_at, updated_at, members]
       properties:
         id: {type: integer}
         status:
@@ -1714,12 +1869,84 @@ components:
           pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00$'
         idempotency_key: {type: string, nullable: true}
         lock_version: {type: integer, minimum: 1}
+        series_id:
+          type: integer
+          nullable: true
+          description: The booking series this group is an occurrence of, or null.
+        series_occurrence:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: The group's occurrence index within its series, or null.
         created_at: {$ref: '#/components/schemas/UtcTimestamp'}
         updated_at: {$ref: '#/components/schemas/UtcTimestamp'}
         members:
           type: array
           description: Member bookings in request order; empty once an expired hold is cleaned up.
           items: {$ref: '#/components/schemas/Booking'}
+    BookingSeries:
+      type: object
+      additionalProperties: false
+      required: [id, status, mode, metadata, idempotency_key, lock_version, created_at, updated_at, occurrences]
+      properties:
+        id: {type: integer}
+        status:
+          type: string
+          enum: [active, cancelled]
+          description: cancelled once every booked occurrence is cancelled.
+        mode: {type: string, enum: [partial, all_or_nothing]}
+        metadata: {$ref: '#/components/schemas/Metadata'}
+        idempotency_key: {type: string, nullable: true}
+        lock_version: {type: integer, minimum: 1}
+        created_at: {$ref: '#/components/schemas/UtcTimestamp'}
+        updated_at: {$ref: '#/components/schemas/UtcTimestamp'}
+        occurrences:
+          type: array
+          description: Every requested occurrence, in request order.
+          items:
+            type: object
+            additionalProperties: false
+            required: [occurrence, result, conflicts, booking_group]
+            properties:
+              occurrence: {type: integer, minimum: 0, description: Index of the occurrence in the request}
+              result:
+                type: string
+                enum: [booked, conflict]
+                description: The outcome when the series was created; booking_group.status shows the current state.
+              conflicts:
+                type: array
+                description: Members that overlapped live bookings; empty when booked.
+                items: {$ref: '#/components/schemas/MemberConflict'}
+              booking_group:
+                allOf:
+                  - {$ref: '#/components/schemas/BookingGroup'}
+                nullable: true
+    MemberConflict:
+      type: object
+      additionalProperties: false
+      required: [member, resource_id]
+      properties:
+        member: {type: integer, minimum: 0, description: Index of the member in its occurrence}
+        resource_id: {type: integer}
+    SeriesConflictError:
+      type: object
+      additionalProperties: false
+      required: [message, code, occurrences]
+      properties:
+        message: {type: string}
+        code: {type: string, enum: [booking_conflict]}
+        occurrences:
+          type: array
+          description: Every occurrence with a member overlapping a live booking.
+          items:
+            type: object
+            additionalProperties: false
+            required: [occurrence, conflicts]
+            properties:
+              occurrence: {type: integer, minimum: 0}
+              conflicts:
+                type: array
+                items: {$ref: '#/components/schemas/MemberConflict'}
     Blackout:
       type: object
       additionalProperties: false
@@ -1737,7 +1964,7 @@ components:
       type: string
       enum: [booking.created, booking.confirmed, booking.rescheduled, booking.cancelled, booking.hold_expired,
         booking_group.created, booking_group.confirmed, booking_group.rescheduled, booking_group.cancelled,
-        booking_group.hold_expired]
+        booking_group.hold_expired, booking_series.created, booking_series.cancelled]
     Webhook:
       type: object
       additionalProperties: false

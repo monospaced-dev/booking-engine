@@ -45,23 +45,7 @@ class CreateBookingGroup
                     'hold_seconds' => $holdSeconds,
                 ]);
 
-                $ordered = collect($members)->sortBy([['resource_id', 'asc'], [fn ($m) => $m['starts_at']->getTimestamp(), 'asc']]);
-                foreach ($ordered as $member) {
-                    DB::insert("INSERT INTO bookings (resource_id, external_type, external_id, during, metadata, status, expires_at,
-                            hold_seconds, group_id, group_position, created_at, updated_at)
-                        VALUES (?, ?, ?, ?::tstzrange, ?, ?, now() + (?::integer * interval '1 second'), ?, ?, ?, now(), now())", [
-                        $member['resource_id'],
-                        $member['resource']->external_type,
-                        $member['resource']->external_id,
-                        BookingRange::literal($member['starts_at'], $member['ends_at']),
-                        json_encode((object) $member['metadata']),
-                        $holdSeconds === null ? 'confirmed' : 'held',
-                        $holdSeconds,
-                        $holdSeconds,
-                        $group->id,
-                        $member['member'],
-                    ]);
-                }
+                self::insertMembers($group, $members, $holdSeconds);
 
                 $group->refresh();
                 WebhookOutbox::record($tenantId, 'booking_group.created', ['booking_group' => WebhookOutbox::group($group)]);
@@ -75,6 +59,34 @@ class CreateBookingGroup
                 throw new GroupConflictException(FindGroupConflicts::handle($members));
             }
             throw $e;
+        }
+    }
+
+    /**
+     * Insert a group's member bookings, in resource then start order so writers
+     * that share resources take row locks in the same order. Call inside the
+     * caller's transaction; a 23P01 overlap propagates as a QueryException.
+     *
+     * @param  list<array{member: int, resource: resource, resource_id: int, starts_at: Carbon, ends_at: Carbon, metadata: array}>  $members
+     */
+    public static function insertMembers(BookingGroup $group, array $members, ?int $holdSeconds): void
+    {
+        $ordered = collect($members)->sortBy([['resource_id', 'asc'], [fn ($m) => $m['starts_at']->getTimestamp(), 'asc']]);
+        foreach ($ordered as $member) {
+            DB::insert("INSERT INTO bookings (resource_id, external_type, external_id, during, metadata, status, expires_at,
+                    hold_seconds, group_id, group_position, created_at, updated_at)
+                VALUES (?, ?, ?, ?::tstzrange, ?, ?, now() + (?::integer * interval '1 second'), ?, ?, ?, now(), now())", [
+                $member['resource_id'],
+                $member['resource']->external_type,
+                $member['resource']->external_id,
+                BookingRange::literal($member['starts_at'], $member['ends_at']),
+                json_encode((object) $member['metadata']),
+                $holdSeconds === null ? 'confirmed' : 'held',
+                $holdSeconds,
+                $holdSeconds,
+                $group->id,
+                $member['member'],
+            ]);
         }
     }
 

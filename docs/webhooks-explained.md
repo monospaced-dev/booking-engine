@@ -55,6 +55,7 @@ These are the events you can subscribe to:
 | `booking.cancelled` | A booking is cancelled |
 | `booking.hold_expired` | A hold ran out without being confirmed |
 | `booking_group.*` | The same five, for a booking group, in one message with every member |
+| `booking_series.created`, `booking_series.cancelled` | A series was booked, or some of its visits were cancelled together; one message with each affected occurrence's group |
 
 ## Why write it down first (the outbox)
 
