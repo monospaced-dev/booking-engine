@@ -188,7 +188,8 @@ it('cancels from an occurrence on and leaves earlier ones booked', function () {
 });
 
 it('cancels only occurrences that have not started when no point is given', function () {
-    $first = Carbon::now()->utc()->startOfHour()->subWeeks(2);
+    // Two visits in the past, two still to come.
+    $first = Carbon::now()->utc()->startOfHour()->addHour()->subWeeks(2);
     $series = $this->postJson('/api/booking-series', ['occurrences' => weekly($this->stylist, 4, $first->toIso8601String())])->assertCreated();
     $uri = '/api/booking-series/'.$series->json('id');
 
