@@ -12,6 +12,11 @@ things as *resources* (`external_type` + `external_id`), book time against
 them, and ask for merged busy ranges. Turning busy time into free slots,
 business hours or anything else domain-specific stays in the caller.
 
+**Guides:** [API guide](docs/api-guide.md) (how another app uses the engine, with a worked
+checkout example) · [Webhooks, explained](docs/webhooks-explained.md) (the outbox, the
+worker, signing, retries and SSRF protection, in plain language) ·
+[OpenAPI spec](docs/openapi.yaml) (the contract).
+
 ## Design highlights
 
 - **Overlaps are impossible at the database level.** Each booking stores its
