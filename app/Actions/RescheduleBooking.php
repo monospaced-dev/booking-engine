@@ -2,9 +2,11 @@
 
 namespace App\Actions;
 
+use App\Exceptions\BlackoutConflictException;
 use App\Exceptions\BookingConflictException;
 use App\Exceptions\ResourceInactiveException;
 use App\Helpers\BookingRange;
+use App\Models\Blackout;
 use App\Models\Booking;
 use App\Models\Resource;
 use App\Webhooks\WebhookOutbox;
@@ -19,13 +21,14 @@ class RescheduleBooking
      * caller tells missing, cancelled and stale apart. Cancelled bookings never move.
      *
      * @throws BookingConflictException
+     * @throws BlackoutConflictException
      * @throws ResourceInactiveException
      */
-    public function handle(int $resourceId, int $bookingId, string $version, Carbon $startsAt, Carbon $endsAt): ?Booking
+    public function handle(int $resourceId, int $bookingId, string $version, Carbon $startsAt, Carbon $endsAt, bool $rejectBlackouts = false): ?Booking
     {
         try {
             // A savepoint also protects callers inside an enclosing transaction.
-            $row = DB::transaction(function () use ($resourceId, $bookingId, $version, $startsAt, $endsAt) {
+            $row = DB::transaction(function () use ($resourceId, $bookingId, $version, $startsAt, $endsAt, $rejectBlackouts) {
                 Resource::lockActiveForWrite($resourceId);
                 ExpireBookingHolds::handle($resourceId);
 
@@ -36,6 +39,9 @@ class RescheduleBooking
                     [BookingRange::literal($startsAt, $endsAt), $bookingId, $resourceId, $version],
                 );
                 if ($row !== null) {
+                    if ($rejectBlackouts) {
+                        Blackout::assertNone($resourceId, $startsAt, $endsAt);
+                    }
                     WebhookOutbox::forResource($resourceId, 'booking.rescheduled',
                         ['booking' => WebhookOutbox::booking((new Booking)->newFromBuilder((array) $row))]);
                 }

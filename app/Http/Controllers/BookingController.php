@@ -59,6 +59,7 @@ class BookingController extends Controller
             'starts_at' => ['required', 'date', new ExplicitDatetimeOffset],
             'ends_at' => ['required', 'date', new ExplicitDatetimeOffset, 'after:starts_at', new BookingDuration($request->input('starts_at'))],
             'hold_seconds' => ['sometimes', 'required', 'integer', 'between:60,900'],
+            'reject_blackouts' => ['sometimes', 'boolean'],
             'metadata' => ['sometimes', 'array', new FlatMetadata(is_object($json->metadata ?? null))],
         ]);
 
@@ -87,6 +88,7 @@ class BookingController extends Controller
                 metadata: $metadata,
                 idempotencyKey: $idempotencyKey,
                 holdSeconds: $holdSeconds,
+                rejectBlackouts: $request->boolean('reject_blackouts'),
             );
         } catch (QueryException $e) {
             // SQLSTATE 23505 = unique_violation on (resource_id, idempotency_key) —
@@ -165,6 +167,7 @@ class BookingController extends Controller
         $validated = $request->validate([
             'starts_at' => ['required', 'date', new ExplicitDatetimeOffset],
             'ends_at' => ['required', 'date', new ExplicitDatetimeOffset, 'after:starts_at', new BookingDuration($request->input('starts_at'))],
+            'reject_blackouts' => ['sometimes', 'boolean'],
         ]);
 
         // Accept exactly one strong, quoted version. Invalid/weak/wildcard tags
@@ -177,7 +180,8 @@ class BookingController extends Controller
         try {
             $updated = $rescheduleBooking->handle($resource->id, $booking->id, $version,
                 Carbon::parse($validated['starts_at'])->utc()->startOfSecond(),
-                Carbon::parse($validated['ends_at'])->utc()->startOfSecond());
+                Carbon::parse($validated['ends_at'])->utc()->startOfSecond(),
+                $request->boolean('reject_blackouts'));
         } catch (BookingConflictException $e) {
             return response()->json(['error' => $e->getMessage(), 'message' => $e->getMessage(), 'code' => 'booking_conflict'], 409);
         }

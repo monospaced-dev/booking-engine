@@ -22,10 +22,10 @@ class CreateBookingGroup
      * @throws GroupConflictException
      * @throws ResourceInactiveException
      */
-    public function handle(int $tenantId, array $members, ?int $holdSeconds, ?string $idempotencyKey): BookingGroup
+    public function handle(int $tenantId, array $members, ?int $holdSeconds, ?string $idempotencyKey, bool $rejectBlackouts = false): BookingGroup
     {
         try {
-            return DB::transaction(function () use ($tenantId, $members, $holdSeconds, $idempotencyKey) {
+            return DB::transaction(function () use ($tenantId, $members, $holdSeconds, $idempotencyKey, $rejectBlackouts) {
                 // Same resource order in every writer, so two groups sharing
                 // resources wait on each other instead of deadlocking.
                 $resourceIds = collect($members)->pluck('resource_id')->unique()->sort()->values()->all();
@@ -46,6 +46,9 @@ class CreateBookingGroup
                 ]);
 
                 self::insertMembers($group, $members, $holdSeconds);
+                if ($rejectBlackouts && ($blackouts = FindGroupConflicts::blackouts($members)) !== []) {
+                    throw new GroupConflictException($blackouts);
+                }
 
                 $group->refresh();
                 WebhookOutbox::record($tenantId, 'booking_group.created', ['booking_group' => WebhookOutbox::group($group)]);
@@ -56,7 +59,7 @@ class CreateBookingGroup
             // 23P01: some member overlaps a live booking. Everything rolled back;
             // name every member that clashes, not just the first Postgres hit.
             if ($e->getCode() === '23P01') {
-                throw new GroupConflictException(FindGroupConflicts::handle($members));
+                throw new GroupConflictException(FindGroupConflicts::handle($members, rejectBlackouts: $rejectBlackouts));
             }
             throw $e;
         }

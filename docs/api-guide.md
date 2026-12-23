@@ -141,12 +141,14 @@ A booking claims a time range on one resource. The database itself refuses any b
 | --- | --- | --- |
 | `starts_at`, `ends_at` | yes | Explicit offsets; end after start; at most 366 days long |
 | `hold_seconds` | no | 60–900. Creates a **hold** that expires on its own; leave it out for a confirmed booking |
+| `reject_blackouts` | no | `true` refuses the write if a requested time overlaps a blackout. Default `false` |
 | `metadata` | no | Flat object of up to 20 keys (letters, digits, `_`, max 40 chars); values are strings up to 500 chars or integers. Stored and returned untouched. Use it for references like `{"appointment_id": 1001}`, never for personal information |
 
 Send an `Idempotency-Key` header too (see Conventions). Responses:
 
 - **201** with the full booking and an `ETag` header.
 - **409 `booking_conflict`** if the time overlaps another live booking.
+- **409 `blackout_conflict`** if you sent `reject_blackouts` and the time overlaps a blackout (and no booking).
 - **409 `resource_inactive`** if the resource is deactivated.
 
 ```json
@@ -159,7 +161,14 @@ Send an `Idempotency-Key` header too (see Conventions). Responses:
 }
 ```
 
-Blackouts do **not** block bookings. If you don't want bookings inside blackouts, check the busy ranges before you offer a slot.
+By default, blackouts do **not** block bookings, so staff can still squeeze someone in during time off. For customer-facing booking, send `"reject_blackouts": true`. Checking the busy ranges first isn't enough on its own: a blackout can be added between your check and your booking.
+
+The flag applies to that one request:
+
+- It works on creating and rescheduling bookings and groups, and on creating series.
+- A blackout added **after** the booking never changes it. List the bookings in that window and decide what to do with them.
+- Confirming a hold doesn't check blackouts, so a customer who is paying keeps the slot.
+- It isn't part of the `Idempotency-Key` comparison: a retry returns the original booking, even if a blackout was added since.
 
 ### Holds and confirm: POST /resources/{resource}/bookings/{booking}/confirm
 
@@ -198,6 +207,7 @@ Send new `starts_at` and `ends_at` with `If-Match` set to the booking's current 
 | --- | --- | --- |
 | 200 | – | Moved; `lock_version` increased |
 | 409 | `booking_conflict` | New time overlaps another booking; nothing changed |
+| 409 | `blackout_conflict` | You sent `reject_blackouts` and the new time overlaps a blackout; nothing changed |
 | 409 | `booking_cancelled` | Cancelled bookings can't move |
 | 409 | `resource_inactive` | Resource is deactivated |
 | 412 | `precondition_failed` | Someone changed it since you read it |
@@ -260,11 +270,13 @@ A booking group books several resources at once: either every booking is created
 | --- | --- | --- |
 | `members` | yes | 1–10 bookings, each with the same fields as a single booking plus `resource_id` |
 | `hold_seconds` | no | 60–900. Holds every member until one shared expiry |
+| `reject_blackouts` | no | `true` refuses the write if a requested time overlaps a blackout. Default `false` |
 
 Rules and responses:
 
 - **201** with the group and an `ETag` header. Members come back in the order you sent them.
 - **409 `booking_conflict`** if any member overlaps a live booking. Nothing is created, and `conflicts` names every member that clashed by its position in your request: `[{"member": 1, "resource_id": 77}]`.
+- With `reject_blackouts`, members in a blackout are listed too, marked `"reason": "blackout"`. The code is **`blackout_conflict`** when blackouts are the only clashes, and `booking_conflict` otherwise.
 - **422** if a resource isn't yours (`members.N.resource_id`) or two members overlap on the same resource. Back-to-back members on one resource are fine.
 - **409 `resource_inactive`** if any resource is deactivated.
 - An `Idempotency-Key` works across your whole tenant. A retry with the same members in the same order returns **200** with the stored group.
@@ -296,7 +308,7 @@ Rules and responses:
   ]}
   ```
 
-  Every member moves or none does. A member may move into time a sibling is leaving. A clash with another booking returns 409 `booking_conflict` with `conflicts`, and nothing moves.
+  Every member moves or none does. A member may move into time a sibling is leaving. A clash with another booking returns 409 `booking_conflict` with `conflicts`, and nothing moves. `reject_blackouts` works here too, against the new times.
 
 All three accept `If-Match` with the group's ETag, and every change increases the group's `lock_version`. Members can only change through their group: rescheduling, cancelling or confirming a member as a single booking returns 409 `booking_in_group`. Reading a member as a single booking still works. A held group that expires is cleaned up as a whole, so it never ends up half-booked.
 
@@ -324,6 +336,7 @@ A booking series books the same appointment again and again, such as a standing 
 | --- | --- | --- |
 | `occurrences` | yes | 1–52 visits, all within 366 days. Each has `members` exactly like a booking group (1–10) |
 | `mode` | no | `partial` (default) books what fits; `all_or_nothing` books every occurrence or none |
+| `reject_blackouts` | no | `true` refuses the write if a requested time overlaps a blackout. Default `false` |
 | `metadata` | no | Your own flat reference data for the series |
 
 Rules and responses:
@@ -331,6 +344,7 @@ Rules and responses:
 - Occurrences are confirmed straight away; series have no holds.
 - **201** with the series. In `partial` mode, an occurrence that clashes comes back with `"result": "conflict"` and the members that clashed, and the rest are booked: `{"occurrence": 3, "result": "conflict", "conflicts": [{"member": 0, "resource_id": 42}], "booking_group": null}`.
 - **409 `booking_conflict`** when nothing fits (`partial`) or anything clashes (`all_or_nothing`). Nothing is created, and `occurrences` lists every clashing occurrence with its members.
+- With `reject_blackouts`, a visit in a blackout counts as a clash, marked `"reason": "blackout"`. The 409 code is `blackout_conflict` when blackouts are the only clashes.
 - **422** if a resource isn't yours (`occurrences.N.members.M.resource_id`), or two members anywhere in the series overlap on one resource (that means the expansion is wrong).
 - **409 `resource_inactive`** if any resource is deactivated.
 - An `Idempotency-Key` works across your tenant. A retry with the same request returns **200** with the stored series, including the occurrences that clashed the first time.
@@ -359,7 +373,7 @@ Tip: check `POST /busy` first to show the front desk which visits will clash bef
 
 ## Blackouts
 
-A blackout marks time a resource can't be booked for reasons of your own, and it shows up as busy. Blackouts are plain ranges: no recurrence, no editing. Delete one and create another to change it.
+A blackout marks time a resource can't be booked for reasons of your own, and it shows up as busy. Blackouts are plain ranges: no recurrence, no editing. Delete one and create another to change it. A blackout refuses bookings only when the request sends `reject_blackouts` (see Bookings).
 
 ### Create: POST /resources/{resource}/blackouts
 
@@ -583,6 +597,7 @@ The machine-readable contract is `docs/openapi.yaml` in the repository. Every re
 | 404 | `route_not_found` | Wrong path or malformed ID |
 | 405 | `method_not_allowed` | Wrong HTTP method for that path |
 | 409 | `booking_conflict` | Time is taken; refresh availability and offer another slot. For groups, `conflicts` lists every clashing member |
+| 409 | `blackout_conflict` | You sent `reject_blackouts` and the time is blacked out; refresh availability and offer another slot |
 | 409 | `booking_cancelled` | Booking or group was cancelled; create a new one instead |
 | 409 | `booking_in_group` | Booking belongs to a group; change it through `/booking-groups/{group}` |
 | 409 | `booking_not_held` | Only holds can be extended; this one is already confirmed |

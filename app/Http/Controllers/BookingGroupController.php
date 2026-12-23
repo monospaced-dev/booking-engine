@@ -28,6 +28,7 @@ class BookingGroupController extends Controller
     {
         $members = $this->validatedMembers($request, 'resource_id', [
             'hold_seconds' => ['sometimes', 'required', 'integer', 'between:60,900'],
+            'reject_blackouts' => ['sometimes', 'boolean'],
         ]);
         $holdSeconds = $request->has('hold_seconds') ? (int) $request->input('hold_seconds') : null;
         $tenantId = $request->attributes->get('tenant_id');
@@ -54,7 +55,7 @@ class BookingGroupController extends Controller
         }
 
         try {
-            $group = $createBookingGroup->handle($tenantId, $members, $holdSeconds, $key);
+            $group = $createBookingGroup->handle($tenantId, $members, $holdSeconds, $key, $request->boolean('reject_blackouts'));
         } catch (QueryException $e) {
             // 23505: a concurrent request with the same key committed first.
             if ($e->getCode() === '23505' && $key !== null
@@ -81,13 +82,15 @@ class BookingGroupController extends Controller
         if (! $request->headers->has('If-Match')) {
             return response()->json(['message' => 'If-Match is required.', 'code' => 'precondition_required'], 428);
         }
-        $requested = $this->validatedMembers($request, 'booking_id');
+        $requested = $this->validatedMembers($request, 'booking_id', [
+            'reject_blackouts' => ['sometimes', 'boolean'],
+        ]);
         $version = $this->ifMatchVersion($request);
         if ($version === false) {
             return $this->preconditionFailed();
         }
 
-        return DB::transaction(function () use ($group, $requested, $version, $rescheduleBookingGroup) {
+        return DB::transaction(function () use ($request, $group, $requested, $version, $rescheduleBookingGroup) {
             $locked = BookingGroup::whereKey($group->id)->lockForUpdate()->firstOrFail();
             $current = $locked->members()->lockForUpdate()->get();
             $this->assertChangeable($locked, $current);
@@ -109,7 +112,7 @@ class BookingGroupController extends Controller
             }
             $this->rejectOverlappingMembers($withResources);
 
-            $rescheduleBookingGroup->handle($locked, $current, $targets);
+            $rescheduleBookingGroup->handle($locked, $current, $targets, $request->boolean('reject_blackouts'));
 
             return $this->groupResponse($locked->refresh());
         });

@@ -606,3 +606,22 @@ of the spec (the salon demo's contract test) must refresh it, because
 `series_occurrence` to `booking_groups` with a partial unique index. Nothing on
 `bookings` changes, so the overlap constraint and busy queries are untouched.
 
+## Rejecting blackouts
+
+Implemented on `feat/reject-blackouts`. Additive: requests without the flag behave as before. Contract source: [openapi.yaml](openapi.yaml).
+
+| Surface | Contract |
+| --- | --- |
+| POST and PATCH bookings, POST and PATCH `/booking-groups`, POST `/booking-series` | Optional boolean `reject_blackouts` (default false). When true, a requested time overlapping a blackout is refused. |
+| 409 `blackout_conflict` | New code, returned only when the flag was sent and blackouts are the only clashes. Any overlap with a booking keeps `booking_conflict`. |
+| `conflicts` entries (groups, series) | Gain `"reason": "blackout"` for blackout clashes; booking clashes are unchanged and carry no `reason`. |
+| Idempotency-Key | The flag is not stored or compared; a matching retry returns the original result. |
+
+Confirming or extending a hold does not check blackouts, and a blackout added after
+a booking never changes it.
+
+**Consumer action:** none unless you send the flag. To use it, handle
+`blackout_conflict` like `booking_conflict` (offer another slot), and refresh any
+pinned copy of the spec.
+
+**Migration:** none.
