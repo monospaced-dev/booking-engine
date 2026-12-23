@@ -31,10 +31,17 @@ class RescheduleBookingGroup
      * @throws GroupConflictException
      * @throws ResourceInactiveException
      */
-    public function handle(BookingGroup $group, Collection $current, array $targets): void
+    public function handle(BookingGroup $group, Collection $current, array $targets, bool $rejectBlackouts = false): void
     {
+        $requested = $current->map(fn (Booking $m) => [
+            'member' => $m->group_position,
+            'resource_id' => $m->resource_id,
+            'starts_at' => $targets[$m->id]['starts_at'],
+            'ends_at' => $targets[$m->id]['ends_at'],
+        ])->sortBy('member')->values()->all();
+
         try {
-            DB::transaction(function () use ($group, $current, $targets) {
+            DB::transaction(function () use ($group, $current, $targets, $requested, $rejectBlackouts) {
                 $resourceIds = $current->pluck('resource_id')->unique()->sort()->values()->all();
                 foreach ($resourceIds as $resourceId) {
                     Resource::lockActiveForWrite($resourceId);
@@ -54,19 +61,16 @@ class RescheduleBookingGroup
                         $member->id,
                     ]);
                 }
+                if ($rejectBlackouts && ($blackouts = FindGroupConflicts::blackouts($requested)) !== []) {
+                    throw new GroupConflictException($blackouts);
+                }
                 DB::update('UPDATE booking_groups SET lock_version = lock_version + 1, updated_at = clock_timestamp() WHERE id = ?', [$group->id]);
                 $group->refresh();
                 WebhookOutbox::record($group->tenant_id, 'booking_group.rescheduled', ['booking_group' => WebhookOutbox::group($group)]);
             });
         } catch (QueryException $e) {
             if ($e->getCode() === '23P01') {
-                $requested = $current->map(fn (Booking $m) => [
-                    'member' => $m->group_position,
-                    'resource_id' => $m->resource_id,
-                    'starts_at' => $targets[$m->id]['starts_at'],
-                    'ends_at' => $targets[$m->id]['ends_at'],
-                ])->sortBy('member')->values()->all();
-                throw new GroupConflictException(FindGroupConflicts::handle($requested, $current->pluck('id')->all()));
+                throw new GroupConflictException(FindGroupConflicts::handle($requested, $current->pluck('id')->all(), $rejectBlackouts));
             }
             throw $e;
         }

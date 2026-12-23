@@ -2,8 +2,9 @@
 
 namespace App\Actions;
 
-use App\Exceptions\SeriesConflictException;
+use App\Exceptions\GroupConflictException;
 use App\Exceptions\ResourceInactiveException;
+use App\Exceptions\SeriesConflictException;
 use App\Models\BookingGroup;
 use App\Models\BookingSeries;
 use App\Models\Resource;
@@ -17,9 +18,9 @@ class CreateBookingSeries
     /**
      * Create one confirmed booking group per occurrence, in one transaction.
      *
-     * Each occurrence is inserted inside its own savepoint: an overlap (23P01)
-     * rolls back only that occurrence, which is then recorded as a conflict and
-     * the loop carries on. In all_or_nothing mode any conflict, and in partial
+     * Each occurrence is inserted inside its own savepoint: an overlap (23P01),
+     * or a blackout when $rejectBlackouts is set, rolls back only that
+     * occurrence, which is then recorded as a conflict and the loop carries on. In all_or_nothing mode any conflict, and in partial
      * mode a series with no booked occurrence, throws and rolls everything
      * back, naming every conflicting occurrence and member.
      *
@@ -28,9 +29,9 @@ class CreateBookingSeries
      * @throws SeriesConflictException
      * @throws ResourceInactiveException
      */
-    public function handle(int $tenantId, string $mode, array $metadata, array $occurrences, string $requestHash, ?string $idempotencyKey): BookingSeries
+    public function handle(int $tenantId, string $mode, array $metadata, array $occurrences, string $requestHash, ?string $idempotencyKey, bool $rejectBlackouts = false): BookingSeries
     {
-        return DB::transaction(function () use ($tenantId, $mode, $metadata, $occurrences, $requestHash, $idempotencyKey) {
+        return DB::transaction(function () use ($tenantId, $mode, $metadata, $occurrences, $requestHash, $idempotencyKey, $rejectBlackouts) {
             // Lock every resource once, in id order, as group writers do, so a
             // series and a group sharing resources cannot deadlock.
             $resourceIds = collect($occurrences)->flatten(1)->pluck('resource_id')->unique()->sort()->values()->all();
@@ -55,22 +56,28 @@ class CreateBookingSeries
             foreach ($occurrences as $index => $members) {
                 try {
                     // Nested transaction = savepoint; a failure rolls back this occurrence only.
-                    DB::transaction(function () use ($series, $tenantId, $index, $members) {
+                    DB::transaction(function () use ($series, $tenantId, $index, $members, $rejectBlackouts) {
                         $group = BookingGroup::create([
                             'tenant_id' => $tenantId,
                             'series_id' => $series->id,
                             'series_occurrence' => $index,
                         ]);
                         CreateBookingGroup::insertMembers($group, $members, null);
+                        if ($rejectBlackouts && ($blackouts = FindGroupConflicts::blackouts($members)) !== []) {
+                            throw new GroupConflictException($blackouts);
+                        }
                     });
                     $outcome[] = ['occurrence' => $index, 'result' => 'booked', 'conflicts' => []];
+                } catch (GroupConflictException $e) {
+                    $outcome[] = ['occurrence' => $index, 'result' => 'conflict', 'conflicts' => $e->conflicts];
+                    $conflicted[] = ['occurrence' => $index, 'conflicts' => $e->conflicts];
                 } catch (QueryException $e) {
                     if ($e->getCode() !== '23P01') {
                         throw $e;
                     }
                     // Checked after the savepoint rolled back, so it sees live bookings
                     // and this series' earlier occurrences, not the failed rows.
-                    $conflicts = FindGroupConflicts::handle($members);
+                    $conflicts = FindGroupConflicts::handle($members, rejectBlackouts: $rejectBlackouts);
                     $outcome[] = ['occurrence' => $index, 'result' => 'conflict', 'conflicts' => $conflicts];
                     $conflicted[] = ['occurrence' => $index, 'conflicts' => $conflicts];
                 }

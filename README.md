@@ -27,6 +27,9 @@ worker, signing, retries and SSRF protection, in plain language) ·
 - **Cancelled bookings are kept, not deleted.** `DELETE` marks a booking
   `cancelled`; the exclusion constraint is partial (`WHERE status <> 'cancelled'`),
   so the slot frees up immediately while the row stays readable.
+- **Blackouts can be enforced per request.** Bookings may overlap blackouts by default;
+  `reject_blackouts: true` refuses them with `409 blackout_conflict`, checked in the
+  same transaction as the write.
 - **Deactivated resources keep their history.** A deactivated resource still
   answers every read but refuses new busy time with `409 resource_inactive`.
   Writers take a `FOR SHARE` lock on the resource row, so deactivation can't race

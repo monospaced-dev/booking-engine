@@ -2,9 +2,11 @@
 
 namespace App\Actions;
 
+use App\Exceptions\BlackoutConflictException;
 use App\Exceptions\BookingConflictException;
 use App\Exceptions\ResourceInactiveException;
 use App\Helpers\BookingRange;
+use App\Models\Blackout;
 use App\Models\Booking;
 use App\Models\Resource;
 use App\Webhooks\WebhookOutbox;
@@ -16,6 +18,7 @@ class CreateBooking
 {
     /**
      * @throws BookingConflictException
+     * @throws BlackoutConflictException
      * @throws ResourceInactiveException
      */
     public function handle(
@@ -27,13 +30,14 @@ class CreateBooking
         array $metadata = [],
         ?string $idempotencyKey = null,
         ?int $holdSeconds = null,
+        bool $rejectBlackouts = false,
     ): Booking {
         $during = BookingRange::literal($startsAt, $endsAt);
 
         try {
             // Wrapped in DB::transaction() so a failed INSERT rolls back to a
             // savepoint rather than aborting any enclosing transaction
-            $row = DB::transaction(function () use ($resourceId, $externalType, $externalId, $during, $metadata, $idempotencyKey, $holdSeconds) {
+            $row = DB::transaction(function () use ($resourceId, $externalType, $externalId, $during, $metadata, $idempotencyKey, $holdSeconds, $startsAt, $endsAt, $rejectBlackouts) {
                 Resource::lockActiveForWrite($resourceId);
                 ExpireBookingHolds::handle($resourceId);
 
@@ -53,6 +57,9 @@ class CreateBooking
                         $holdSeconds,
                     ]
                 );
+                if ($rejectBlackouts) {
+                    Blackout::assertNone($resourceId, $startsAt, $endsAt);
+                }
                 WebhookOutbox::forResource($resourceId, 'booking.created',
                     ['booking' => WebhookOutbox::booking((new Booking)->newFromBuilder((array) $row))]);
 

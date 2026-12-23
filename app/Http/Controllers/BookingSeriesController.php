@@ -57,7 +57,7 @@ class BookingSeriesController extends Controller
         }
 
         try {
-            $series = $createBookingSeries->handle($tenantId, $mode, $metadata, $occurrences, $hash, $key);
+            $series = $createBookingSeries->handle($tenantId, $mode, $metadata, $occurrences, $hash, $key, $request->boolean('reject_blackouts'));
         } catch (QueryException $e) {
             // 23505: a concurrent request with the same key committed first.
             if ($e->getCode() === '23505' && $key !== null && ($replay = $this->replay($tenantId, $key, $hash)) !== null) {
@@ -171,6 +171,7 @@ class BookingSeriesController extends Controller
 
         $rules = [
             'mode' => ['sometimes', 'string', 'in:partial,all_or_nothing'],
+            'reject_blackouts' => ['sometimes', 'boolean'],
             'metadata' => ['sometimes', 'array', new FlatMetadata(is_object($raw) && is_object($raw->metadata ?? null))],
             'occurrences' => ['required', 'array', 'list', 'min:1', 'max:'.BookingSeries::MAX_OCCURRENCES],
         ];
