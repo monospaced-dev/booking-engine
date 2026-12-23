@@ -60,8 +60,12 @@ All routes are under `/api`. Everything except `health` and `ping` requires an
 | `GET` | `/resources/{resource}` | Get a resource, including `active` |
 | `PATCH` | `/resources/{resource}` | Deactivate (`{"active": false}`) or reactivate a resource |
 | `GET` | `/resources/{resource}/busy?from=&to=` | Merged busy ranges in a window |
+| `POST` | `/busy` | Merged busy ranges for several resources in one call |
 | `GET` | `/resources/{resource}/bookings?from=&to=` | List bookings in a required window of at most 366 days; `include_cancelled=true` adds cancelled ones |
-| `POST` | `/resources/{resource}/bookings` | Create a booking (`starts_at`, `ends_at`, optional `metadata`); `409` on overlap |
+| `POST` | `/resources/{resource}/bookings` | Create a booking (`starts_at`, `ends_at`, optional `metadata`), or hold the time with `hold_seconds`; `409` on overlap |
+| `GET` | `/resources/{resource}/bookings/{booking}` | Get a booking; the `ETag` is its version |
+| `PATCH` | `/resources/{resource}/bookings/{booking}` | Reschedule a booking (`If-Match` required); `409` on overlap |
+| `POST` | `/resources/{resource}/bookings/{booking}/confirm` | Confirm a held booking |
 | `POST` | `/resources/{resource}/bookings/{booking}/extend` | Extend a hold (`If-Match`, `extend_seconds` 60–900, 30-minute total cap) |
 | `DELETE` | `/resources/{resource}/bookings/{booking}` | Cancel a booking (soft: stays readable, stops blocking time) |
 | `GET` | `/bookings/lookup` | Find bookings by your own reference: an idempotency key (single or group) or a metadata key/value |
